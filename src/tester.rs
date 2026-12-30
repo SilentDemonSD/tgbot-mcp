@@ -1,5 +1,9 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
+
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::browser::{Camera, Picture, Route, Shot};
 use crate::chats::{AllowedChat, ChatRegistry};
@@ -10,6 +14,8 @@ use crate::telegram::{ButtonChoice, Observation, Outgoing, Place, Telegram};
 
 const AFTER_POPUP: Duration = Duration::from_millis(1500);
 const MAX_MESSAGES: usize = 50;
+
+type Turn = Arc<Mutex<()>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PictureMode {
@@ -31,18 +37,24 @@ pub struct Tester {
     upload_dirs: Vec<PathBuf>,
     reply_timeout: Duration,
     quiet: Duration,
+    turns: Mutex<HashMap<(i64, Option<i32>), Turn>>,
 }
 
 impl Tester {
     pub async fn connect(config: &Config) -> Result<Self> {
-        Ok(Self {
+        Ok(Self::assemble(config, Telegram::connect(config).await?))
+    }
+
+    fn assemble(config: &Config, telegram: Telegram) -> Self {
+        Self {
             chats: ChatRegistry::new(config.chats.clone()),
-            telegram: Telegram::connect(config).await?,
+            telegram,
             camera: Camera::new(config),
             upload_dirs: config.upload_dirs.clone(),
             reply_timeout: config.reply_timeout(),
             quiet: config.quiet(),
-        })
+            turns: Mutex::default(),
+        }
     }
 
     pub fn chats(&self) -> Vec<AllowedChat> {
@@ -89,6 +101,7 @@ impl Tester {
             None => None,
         };
         let place = self.telegram.place(&chat).await?;
+        let _turn = self.turn(place).await;
         let watcher = self.telegram.watch(place);
         let sent = self.telegram.send(place, &Outgoing { file, ..outgoing }).await?;
         let seen = watcher.settle(self.reply_timeout, self.quiet).await;
@@ -105,6 +118,7 @@ impl Tester {
     ) -> Result<View> {
         let chat = self.chats.resolve(alias, topic)?;
         let place = self.telegram.place(&chat).await?;
+        let _turn = self.turn(place).await;
         let watcher = self.telegram.watch(place);
         let outcome = self.telegram.press(place, message_id, &choice).await?;
         let seen = match Self::wait_after(&outcome, self.reply_timeout) {
@@ -112,6 +126,11 @@ impl Tester {
             None => Observation { changes: Vec::new(), timed_out: false },
         };
         self.after_action(chat, place, Some(outcome), seen, message_id, mode).await
+    }
+
+    async fn turn(&self, place: Place) -> OwnedMutexGuard<()> {
+        let turn = self.turns.lock().await.entry((place.chat_id, place.topic)).or_default().clone();
+        turn.lock_owned().await
     }
 
     fn wait_after(outcome: &PressOutcome, limit: Duration) -> Option<Duration> {
@@ -144,7 +163,12 @@ impl Tester {
         if ids.is_empty() {
             ids.push(acted_on);
         }
-        let messages = self.telegram.messages(place, &ids).await?;
+        let messages = self.telegram.messages(place, &ids).await.map_err(|failure| {
+            Failure::new(
+                format!("The action was done, but its result could not be read: {}", failure.problem),
+                "Do not repeat the action. Call tg_look to see the chat.",
+            )
+        })?;
         let target = messages.iter().any(|message| message.id == target).then_some(target);
         let screen = Screen {
             chat: chat.alias,
@@ -209,6 +233,18 @@ impl Tester {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vaegram::test::{TestMessage, TestUser};
+
+    impl Tester {
+        fn offline(client: vaegram::Client) -> Self {
+            let config = Config::parse(&format!(
+                "api_id = 1\napi_hash = 'x'\ndata_dir = '{}'\n[chats]\nprivate = 42\n",
+                std::env::temp_dir().display()
+            ))
+            .unwrap();
+            Self::assemble(&config, Telegram::attach(client))
+        }
+    }
 
     #[tokio::test]
     async fn files_outside_upload_dirs_are_refused() {
@@ -219,6 +255,37 @@ mod tests {
         assert!(Tester::check_file(&outside, &folders).await.is_err());
         assert!(Tester::check_file(&root.join("src/../Cargo.toml"), &folders).await.is_err());
         assert!(Tester::check_file(&inside, &[]).await.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn actions_in_one_chat_do_not_see_each_others_replies() {
+        let (client, recorder) = vaegram::Client::recording();
+        recorder.know_user(TestUser::new(42));
+        let tester = Tester::offline(client);
+        let send = |text: &str| {
+            let outgoing = Outgoing { text: Some(text.into()), ..Outgoing::default() };
+            tester.send("private", None, outgoing, PictureMode::None)
+        };
+        let bot = async {
+            for reply in [501, 502] {
+                while recorder.recv().await.unwrap().method != "messages.sendMessage" {}
+                recorder.feed(TestMessage::private(42, "reply").id(reply)).await;
+            }
+        };
+        let _ = tokio::join!(send("first"), send("second"), bot);
+        let order: Vec<_> =
+            recorder.calls().iter().map(|call| call.method).filter(|name| *name != "users.getUsers").collect();
+        assert_eq!(order, ["messages.sendMessage", "messages.getMessages"].repeat(2));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unreadable_result_does_not_invite_a_second_send() {
+        let (client, recorder) = vaegram::Client::recording();
+        recorder.know_user(TestUser::new(42));
+        let outgoing = Outgoing { text: Some("/pay".into()), ..Outgoing::default() };
+        let failure = Tester::offline(client).send("private", None, outgoing, PictureMode::None).await.unwrap_err();
+        assert_eq!(recorder.sent_texts(42), ["/pay"]);
+        assert!(failure.next_step.contains("Do not repeat"));
     }
 
     #[test]

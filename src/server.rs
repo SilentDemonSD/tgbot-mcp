@@ -17,6 +17,7 @@ const DEFAULT_MESSAGES: usize = 5;
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(inline)]
 pub enum PictureInput {
     #[default]
     Message,
@@ -177,17 +178,15 @@ impl TelegramUiServer {
 
     fn reply(result: Outcome<View>) -> CallToolResult {
         let encoded = result.and_then(|view| {
-            let value =
-                serde_json::to_value(&view.screen).map_err(|error| Failure::new(error, "Report this as a bug."))?;
-            Ok((value, view.picture))
+            let text =
+                serde_json::to_string(&view.screen).map_err(|error| Failure::new(error, "Report this as a bug."))?;
+            Ok((text, view.picture))
         });
         match encoded {
-            Ok((value, picture)) => {
-                let mut content = vec![ContentBlock::text(value.to_string())];
+            Ok((text, picture)) => {
+                let mut content = vec![ContentBlock::text(text)];
                 content.extend(picture.map(|picture| ContentBlock::image(picture.png_base64, "image/png")));
-                let mut result = CallToolResult::success(content);
-                result.structured_content = Some(value);
-                result
+                CallToolResult::success(content)
             }
             Err(failure) => CallToolResult::error(vec![ContentBlock::text(failure.to_string())]),
         }
@@ -203,12 +202,32 @@ impl ServerHandler for TelegramUiServer {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::browser::Picture;
+    use crate::screen::Screen;
 
     #[test]
     fn three_tools_are_published() {
         let tools = TelegramUiServer::tool_router().list_all();
         let names: Vec<_> = tools.iter().map(|tool| tool.name.as_ref()).collect();
         assert_eq!(names, ["tg_look", "tg_press", "tg_send"]);
+    }
+
+    #[test]
+    fn a_result_is_sent_once() {
+        let screen = Screen {
+            chat: "private".into(),
+            topic: None,
+            press: None,
+            changes: Vec::new(),
+            timed_out: false,
+            messages: Vec::new(),
+            picture_error: None,
+        };
+        let picture = Some(Picture { png_base64: "AA==".into() });
+        let reply = serde_json::to_value(TelegramUiServer::reply(Ok(View { screen, picture }))).unwrap();
+        assert!(reply["content"][0]["text"].as_str().unwrap().starts_with(r#"{"chat":"private""#));
+        assert_eq!(reply["content"][1]["mimeType"], "image/png");
+        assert!(reply.get("structuredContent").is_none());
     }
 
     #[test]

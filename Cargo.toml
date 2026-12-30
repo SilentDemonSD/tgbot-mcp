@@ -12,12 +12,21 @@ categories = ["command-line-utilities", "development-tools::testing"]
 
 [dependencies]
 base64 = "0.23.1"
-rmcp = { version = "3.17.1", features = ["server", "transport-io", "macros"] }
+rmcp = { version = "3.17.1", default-features = false, features = ["server", "transport-io", "macros"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.158"
-tokio = { version = "1.55.1", features = ["macros", "rt-multi-thread", "process", "sync", "time", "fs", "io-std", "io-util"] }
-toml = "1.2.3"
+tokio = { version = "1.55.1", features = ["macros", "rt", "process", "sync", "time", "fs", "io-util"] }
+toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }
 vaegram = "0.5.0"
 
 [dev-dependencies]
 tokio = { version = "1.55.1", features = ["test-util"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = "s"
+
+[profile.release.package.sha2]
+opt-level = 3

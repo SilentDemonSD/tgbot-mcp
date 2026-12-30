@@ -110,7 +110,7 @@ impl App {
     }
 }
 
-#[tokio::main]
+#[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let result = match App::parse(std::env::args().skip(1)) {
         Ok(app) => app.run().await,
