@@ -1,0 +1,17 @@
+api_id = 12345
+api_hash = "0123456789abcdef0123456789abcdef"
+data_dir = "C:/Users/you/.tgbot-mcp"
+upload_dirs = []
+reply_timeout_ms = 8000
+quiet_ms = 700
+
+[browser]
+width = 420
+height = 860
+dark = false
+
+[chats]
+private = "@my_bot"
+group = -1001111111111
+channel = -1002222222222
+forum = { id = -1003333333333, topics = [12, 15] }

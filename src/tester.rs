@@ -1,0 +1,231 @@
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::browser::{Camera, Picture, Route, Shot};
+use crate::chats::{AllowedChat, ChatRegistry};
+use crate::config::Config;
+use crate::error::{Failure, Result};
+use crate::screen::{ChangeKind, PressOutcome, Screen};
+use crate::telegram::{ButtonChoice, Observation, Outgoing, Place, Telegram};
+
+const AFTER_POPUP: Duration = Duration::from_millis(1500);
+const MAX_MESSAGES: usize = 50;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PictureMode {
+    Message,
+    Chat,
+    None,
+}
+
+#[derive(Debug, Clone)]
+pub struct View {
+    pub screen: Screen,
+    pub picture: Option<Picture>,
+}
+
+pub struct Tester {
+    chats: ChatRegistry,
+    telegram: Telegram,
+    camera: Camera,
+    upload_dirs: Vec<PathBuf>,
+    reply_timeout: Duration,
+    quiet: Duration,
+}
+
+impl Tester {
+    pub async fn connect(config: &Config) -> Result<Self> {
+        Ok(Self {
+            chats: ChatRegistry::new(config.chats.clone()),
+            telegram: Telegram::connect(config).await?,
+            camera: Camera::new(config),
+            upload_dirs: config.upload_dirs.clone(),
+            reply_timeout: config.reply_timeout(),
+            quiet: config.quiet(),
+        })
+    }
+
+    pub fn chats(&self) -> Vec<AllowedChat> {
+        self.chats.all()
+    }
+
+    pub async fn look(
+        &self,
+        alias: &str,
+        topic: Option<i32>,
+        message_id: Option<i32>,
+        limit: usize,
+        mode: PictureMode,
+    ) -> Result<View> {
+        let chat = self.chats.resolve(alias, topic)?;
+        let place = self.telegram.place(&chat).await?;
+        let messages = match message_id {
+            Some(id) => self.telegram.messages(place, &[id]).await?,
+            None => self.telegram.recent(place, limit.clamp(1, MAX_MESSAGES)).await?,
+        };
+        if let (Some(id), true) = (message_id, messages.is_empty()) {
+            return Err(Failure::new(format!("Message {id} is not in this chat"), "Call tg_look without message_id."));
+        }
+        let target = messages.last().map(|message| message.id);
+        let screen = Screen {
+            chat: chat.alias,
+            topic,
+            press: None,
+            changes: Vec::new(),
+            timed_out: false,
+            messages,
+            picture_error: None,
+        };
+        Ok(self.with_picture(screen, place, target, mode).await)
+    }
+
+    pub async fn send(&self, alias: &str, topic: Option<i32>, outgoing: Outgoing, mode: PictureMode) -> Result<View> {
+        if outgoing.file.is_none() && outgoing.text.as_ref().is_none_or(|text| text.trim().is_empty()) {
+            return Err(Failure::new("Nothing to send", "Set `text`, `file` or both."));
+        }
+        let chat = self.chats.resolve(alias, topic)?;
+        let file = match &outgoing.file {
+            Some(path) => Some(self.allowed_file(path).await?),
+            None => None,
+        };
+        let place = self.telegram.place(&chat).await?;
+        let watcher = self.telegram.watch(place);
+        let sent = self.telegram.send(place, &Outgoing { file, ..outgoing }).await?;
+        let seen = watcher.settle(self.reply_timeout, self.quiet).await;
+        self.after_action(chat, place, None, seen, sent, mode).await
+    }
+
+    pub async fn press(
+        &self,
+        alias: &str,
+        topic: Option<i32>,
+        message_id: i32,
+        choice: ButtonChoice,
+        mode: PictureMode,
+    ) -> Result<View> {
+        let chat = self.chats.resolve(alias, topic)?;
+        let place = self.telegram.place(&chat).await?;
+        let watcher = self.telegram.watch(place);
+        let outcome = self.telegram.press(place, message_id, &choice).await?;
+        let seen = match Self::wait_after(&outcome, self.reply_timeout) {
+            Some(limit) => watcher.settle(limit, self.quiet).await,
+            None => Observation { changes: Vec::new(), timed_out: false },
+        };
+        self.after_action(chat, place, Some(outcome), seen, message_id, mode).await
+    }
+
+    fn wait_after(outcome: &PressOutcome, limit: Duration) -> Option<Duration> {
+        match outcome {
+            PressOutcome::Answer { text: Some(_), .. } | PressOutcome::Answer { url: Some(_), .. } => {
+                Some(limit.min(AFTER_POPUP))
+            }
+            PressOutcome::Answer { .. } | PressOutcome::SentText { .. } => Some(limit),
+            PressOutcome::NoAnswer => Some(limit.min(AFTER_POPUP)),
+            _ => None,
+        }
+    }
+
+    async fn after_action(
+        &self,
+        chat: AllowedChat,
+        place: Place,
+        press: Option<PressOutcome>,
+        seen: Observation,
+        acted_on: i32,
+        mode: PictureMode,
+    ) -> Result<View> {
+        let mut ids: Vec<i32> = seen
+            .changes
+            .iter()
+            .filter(|change| change.kind != ChangeKind::Deleted)
+            .map(|change| change.message_id)
+            .collect();
+        let target = ids.last().copied().unwrap_or(acted_on);
+        if ids.is_empty() {
+            ids.push(acted_on);
+        }
+        let messages = self.telegram.messages(place, &ids).await?;
+        let target = messages.iter().any(|message| message.id == target).then_some(target);
+        let screen = Screen {
+            chat: chat.alias,
+            topic: chat.topic,
+            press,
+            changes: seen.changes,
+            timed_out: seen.timed_out,
+            messages,
+            picture_error: None,
+        };
+        Ok(self.with_picture(screen, place, target, mode).await)
+    }
+
+    async fn with_picture(&self, mut screen: Screen, place: Place, target: Option<i32>, mode: PictureMode) -> View {
+        let shot = match mode {
+            PictureMode::Message => Shot::Message,
+            PictureMode::Chat => Shot::Chat,
+            PictureMode::None => {
+                return View { screen, picture: None };
+            }
+        };
+        let Some(message_id) = target else {
+            screen.picture_error = Some("There is no message to show.".into());
+            return View { screen, picture: None };
+        };
+        let route = Route { chat_id: place.chat_id, topic: place.topic, message_id };
+        match self.camera.capture(&route, shot).await {
+            Ok(picture) => View { screen, picture: Some(picture) },
+            Err(failure) => {
+                screen.picture_error = Some(failure.to_string());
+                View { screen, picture: None }
+            }
+        }
+    }
+
+    async fn allowed_file(&self, path: &Path) -> Result<PathBuf> {
+        Self::check_file(path, &self.upload_dirs).await
+    }
+
+    async fn check_file(path: &Path, folders: &[PathBuf]) -> Result<PathBuf> {
+        let real = tokio::fs::canonicalize(path)
+            .await
+            .map_err(|error| Failure::new(format!("Cannot open {}: {error}", path.display()), "Check the path."))?;
+        for folder in folders {
+            if let Ok(folder) = tokio::fs::canonicalize(folder).await
+                && real.starts_with(folder)
+            {
+                return Ok(real);
+            }
+        }
+        Err(Failure::new(
+            format!("{} is outside the allowed upload folders", path.display()),
+            "Ask the user to add its folder to upload_dirs.",
+        ))
+    }
+
+    pub async fn close(&self) {
+        tokio::join!(self.telegram.close(), self.camera.close());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn files_outside_upload_dirs_are_refused() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let (inside, outside) = (root.join("src/lib.rs"), root.join("Cargo.toml"));
+        let folders = [root.join("src")];
+        assert!(Tester::check_file(&inside, &folders).await.is_ok());
+        assert!(Tester::check_file(&outside, &folders).await.is_err());
+        assert!(Tester::check_file(&root.join("src/../Cargo.toml"), &folders).await.is_err());
+        assert!(Tester::check_file(&inside, &[]).await.is_err());
+    }
+
+    #[test]
+    fn links_do_not_wait_for_the_bot() {
+        let limit = Duration::from_secs(8);
+        assert_eq!(Tester::wait_after(&PressOutcome::Url { url: String::new() }, limit), None);
+        let silent = PressOutcome::Answer { text: None, alert: false, url: None };
+        assert_eq!(Tester::wait_after(&silent, limit), Some(limit));
+    }
+}

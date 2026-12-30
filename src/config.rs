@@ -1,0 +1,114 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::Deserialize;
+
+use crate::error::{Failure, Result};
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub api_id: i32,
+    pub api_hash: String,
+    pub data_dir: PathBuf,
+    #[serde(default)]
+    pub upload_dirs: Vec<PathBuf>,
+    #[serde(default = "Config::default_reply_timeout_ms")]
+    pub reply_timeout_ms: u64,
+    #[serde(default = "Config::default_quiet_ms")]
+    pub quiet_ms: u64,
+    #[serde(default)]
+    pub browser: BrowserConfig,
+    pub chats: BTreeMap<String, ChatEntry>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BrowserConfig {
+    pub command: String,
+    pub width: u32,
+    pub height: u32,
+    pub dark: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[serde(untagged)]
+pub enum ChatId {
+    Number(i64),
+    Name(String),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum ChatEntry {
+    Plain(ChatId),
+    Forum { id: ChatId, topics: Vec<i32> },
+}
+
+impl Default for BrowserConfig {
+    fn default() -> Self {
+        let command = if cfg!(windows) { "agent-browser.cmd" } else { "agent-browser" };
+        Self { command: command.into(), width: 420, height: 860, dark: false }
+    }
+}
+
+impl Config {
+    fn default_reply_timeout_ms() -> u64 {
+        8000
+    }
+
+    fn default_quiet_ms() -> u64 {
+        700
+    }
+
+    pub async fn load(path: &Path) -> Result<Self> {
+        let text = tokio::fs::read_to_string(path).await.map_err(|error| {
+            Failure::new(
+                format!("Cannot read {}: {error}", path.display()),
+                "Copy tgbot-mcp.example.toml to tgbot-mcp.toml and fill it in.",
+            )
+        })?;
+        Self::parse(&text)
+    }
+
+    pub fn parse(text: &str) -> Result<Self> {
+        let config: Self = toml::from_str(text).map_err(|error| {
+            Failure::new(format!("Invalid config: {error}"), "Compare it with tgbot-mcp.example.toml.")
+        })?;
+        if config.chats.is_empty() {
+            return Err(Failure::new("No chats are configured", "Add at least one entry under [chats]."));
+        }
+        if !config.data_dir.is_absolute() {
+            return Err(Failure::new("data_dir is not an absolute path", "Use a full path outside the repository."));
+        }
+        Ok(config)
+    }
+
+    pub fn reply_timeout(&self) -> Duration {
+        Duration::from_millis(self.reply_timeout_ms)
+    }
+
+    pub fn quiet(&self) -> Duration {
+        Duration::from_millis(self.quiet_ms)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn example_file_is_valid() {
+        let config = Config::parse(include_str!("../tgbot-mcp.example.toml"));
+        if cfg!(windows) {
+            assert_eq!(config.unwrap().chats.len(), 4);
+        }
+    }
+
+    #[test]
+    fn misspelled_key_is_rejected() {
+        let text = include_str!("../tgbot-mcp.example.toml").replace("quiet_ms", "quite_ms");
+        assert!(Config::parse(&text).is_err());
+    }
+}

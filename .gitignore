@@ -1,0 +1,5 @@
+/target
+/.cargo
+/tgbot-mcp.toml
+*.session
+*.session-*

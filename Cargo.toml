@@ -1,0 +1,23 @@
+[package]
+name = "tgbot-mcp"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+description = "MCP server that lets coding agents see and use a Telegram bot as a real user"
+repository = "https://github.com/SilentDemonSD/tgbot-mcp"
+readme = "README.md"
+keywords = ["mcp", "telegram", "bot", "testing", "agent"]
+categories = ["command-line-utilities", "development-tools::testing"]
+
+[dependencies]
+base64 = "0.23.1"
+rmcp = { version = "3.17.1", features = ["server", "transport-io", "macros"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.158"
+tokio = { version = "1.55.1", features = ["macros", "rt-multi-thread", "process", "sync", "time", "fs", "io-std", "io-util"] }
+toml = "1.2.3"
+vaegram = "0.5.0"
+
+[dev-dependencies]
+tokio = { version = "1.55.1", features = ["test-util"] }

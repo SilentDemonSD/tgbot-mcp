@@ -1,0 +1,38 @@
+use std::fmt;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub problem: String,
+    pub next_step: String,
+}
+
+pub type Result<T> = std::result::Result<T, Failure>;
+
+impl Failure {
+    pub fn new(problem: impl fmt::Display, next_step: impl Into<String>) -> Self {
+        Self { problem: problem.to_string(), next_step: next_step.into() }
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}. {}", self.problem.trim_end_matches('.'), self.next_step)
+    }
+}
+
+impl std::error::Error for Failure {}
+
+impl From<vaegram::Error> for Failure {
+    fn from(error: vaegram::Error) -> Self {
+        let next_step = if let Some(wait) = error.flood_wait() {
+            format!("Telegram is rate limiting this account. Wait {} seconds, then retry.", wait.as_secs())
+        } else if error.is("AUTH_KEY_UNREGISTERED") || error.is("SESSION_REVOKED") {
+            "The login is no longer valid. Ask the user to run `tgbot-mcp login`.".into()
+        } else if matches!(error, vaegram::Error::PeerNotFound(_)) {
+            "Check the chat in tgbot-mcp.toml and that the test account has joined it.".into()
+        } else {
+            "Check the chat permissions and the arguments, then retry.".into()
+        };
+        Self::new(format!("Telegram error: {error}"), next_step)
+    }
+}
