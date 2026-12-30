@@ -3,3 +3,4 @@
 /tgbot-mcp.toml
 *.session
 *.session-*
+/.claude

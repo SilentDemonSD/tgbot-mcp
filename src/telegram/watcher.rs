@@ -50,7 +50,7 @@ impl Updates {
         let mut watchers = self.watchers.lock().unwrap_or_else(PoisonError::into_inner);
         watchers.retain(|(_, sender)| !sender.is_closed());
         watchers.push((place, sender));
-        Watcher { changes }
+        Watcher { changes, after: 0 }
     }
 
     pub fn remember(&self, place: Place, message_id: i32) {
@@ -83,14 +83,22 @@ pub struct Observation {
 
 pub struct Watcher {
     changes: UnboundedReceiver<Change>,
+    after: i32,
 }
 
 impl Watcher {
+    pub fn after(self, message_id: i32) -> Self {
+        Self { after: message_id, ..self }
+    }
+
     pub async fn settle(mut self, limit: Duration, quiet: Duration) -> Observation {
         let end = Instant::now() + limit;
         let mut deadline = end;
         let mut changes = Vec::new();
         while let Ok(Some(change)) = timeout_at(deadline, self.changes.recv()).await {
+            if change.kind == ChangeKind::New && change.message_id < self.after {
+                continue;
+            }
             Self::merge(&mut changes, change);
             deadline = end.min(Instant::now() + quiet);
         }
@@ -129,6 +137,19 @@ mod tests {
             seen.changes,
             [Change { kind: ChangeKind::New, message_id: 5 }, Change { kind: ChangeKind::Deleted, message_id: 4 }]
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn messages_older_than_the_action_are_not_its_result() {
+        let updates = Updates::default();
+        let watcher = updates.watch(PLACE).after(6);
+        updates.publish(PLACE, Change { kind: ChangeKind::New, message_id: 5 });
+        let late = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            updates.publish(PLACE, Change { kind: ChangeKind::New, message_id: 7 });
+        };
+        let (seen, ()) = tokio::join!(watcher.settle(LIMIT, QUIET), late);
+        assert_eq!(seen.changes, [Change { kind: ChangeKind::New, message_id: 7 }]);
     }
 
     #[tokio::test(start_paused = true)]

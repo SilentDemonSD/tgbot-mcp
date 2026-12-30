@@ -75,7 +75,11 @@ impl Config {
 
     pub fn parse(text: &str) -> Result<Self> {
         let config: Self = toml::from_str(text).map_err(|error| {
-            Failure::new(format!("Invalid config: {error}"), "Compare it with tgbot-mcp.example.toml.")
+            let line = error.span().map_or(0, |span| text[..span.start].lines().count().max(1));
+            Failure::new(
+                format!("Invalid config near line {line}: {}", error.message()),
+                "Compare it with tgbot-mcp.example.toml.",
+            )
         })?;
         if config.chats.is_empty() {
             return Err(Failure::new("No chats are configured", "Add at least one entry under [chats]."));
@@ -113,6 +117,13 @@ mod tests {
         let shown = shown.replace("/data", if cfg!(windows) { "C:/data" } else { "/data" });
         assert!(Config::parse(&shown).unwrap().browser.visible);
         assert!(!Config::parse(&format!("{shown}visible = false")).unwrap().browser.visible);
+    }
+
+    #[test]
+    fn a_broken_file_does_not_reveal_the_secret() {
+        let text = "api_id = 1\napi_hash = \"topsecret\n";
+        let failure = Config::parse(text).unwrap_err().to_string();
+        assert!(failure.contains("line 2") && !failure.contains("topsecret"), "{failure}");
     }
 
     #[test]

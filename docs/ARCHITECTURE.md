@@ -76,7 +76,7 @@ tester            look, send, press
 | Waiting is for a specific message, never a fixed delay | Faster and more reliable |
 | Only the message is captured, at phone width | Smaller images and fewer tokens |
 
-One lock guards the browser because it has one page. Telegram calls do not wait for it.
+One lock guards the browser because it has one page. Actions in the same chat and topic take turns, picture included. Other Telegram calls do not wait.
 
 ## Browser window
 
@@ -93,7 +93,7 @@ The page size and colours are sent with every capture. That costs about 13 ms, r
 
 On Windows, opening the window sometimes takes keyboard focus. Captures in an open window do not. `agent-browser tab` can restore a minimized window but took focus when tested, so it is not used.
 
-A visible window has no idle timeout. `agent-browser` closes a hidden browser after an hour without use, and the next capture starts it again.
+The browser closes after an hour without use, visible or hidden, and the next capture starts it again.
 
 ## Sessions and security
 

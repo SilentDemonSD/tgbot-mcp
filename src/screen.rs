@@ -3,12 +3,15 @@ use serde::Serialize;
 #[derive(Debug, Clone, Serialize)]
 pub struct Screen {
     pub chat: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub topic: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub press: Option<PressOutcome>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<Change>,
     pub timed_out: bool,
     pub messages: Vec<MessageView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub picture_error: Option<String>,
 }
 
@@ -29,18 +32,36 @@ pub enum ChangeKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PressOutcome {
-    Answer { text: Option<String>, alert: bool, url: Option<String> },
+    Answer {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        alert: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+    },
     NoAnswer,
-    SentText { message_id: i32 },
-    Url { url: String },
-    SwitchInline { query: String, same_chat: bool },
-    Copy { text: String },
-    Profile { user_id: i64 },
+    SentText {
+        message_id: i32,
+    },
+    Url {
+        url: String,
+    },
+    SwitchInline {
+        query: String,
+        same_chat: bool,
+    },
+    Copy {
+        text: String,
+    },
+    Profile {
+        user_id: i64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MessageView {
     pub id: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
     pub outgoing: bool,
     pub edited: bool,

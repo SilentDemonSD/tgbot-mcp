@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use tokio::sync::Notify;
 use vaegram::filters;
 use vaegram::types::{ButtonRef, ClickResult, Message, Text};
 use vaegram::{Client, ClientBuilder};
@@ -23,6 +24,7 @@ pub use watcher::{Observation, Watcher};
 const GENERAL_TOPIC: i32 = 1;
 const PEER_LOOKUP_DIALOGS: usize = 200;
 const RESTART_DELAY: Duration = Duration::from_secs(5);
+const START_LIMIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Place {
@@ -76,8 +78,23 @@ impl Telegram {
             return Err(not_logged_in());
         }
         let telegram = Self::attach(client);
-        tokio::spawn(Self::listen(telegram.client.clone()));
+        telegram.receive_updates().await?;
         Ok(telegram)
+    }
+
+    async fn receive_updates(&self) -> Result<()> {
+        let ready = Arc::new(Notify::new());
+        let started = ready.clone();
+        self.client.on_start(move |_| {
+            started.notify_one();
+            async { Ok(()) }
+        });
+        tokio::spawn(Self::listen(self.client.clone()));
+        if tokio::time::timeout(START_LIMIT, ready.notified()).await.is_err() {
+            self.client.close().await;
+            return Err(Failure::new("Telegram updates did not start in time", "Check the connection, then retry."));
+        }
+        Ok(())
     }
 
     async fn listen(client: Client) {
@@ -209,9 +226,15 @@ impl Telegram {
     }
 
     pub async fn send(&self, place: Place, outgoing: &Outgoing) -> Result<i32> {
+        let sent = self.deliver(place, outgoing).await.map_err(Failure::of_action)?;
+        self.updates.remember(place, sent.id);
+        Ok(sent.id)
+    }
+
+    async fn deliver(&self, place: Place, outgoing: &Outgoing) -> vaegram::Result<Message> {
         let text = Text::new().plain(outgoing.text.clone().unwrap_or_default());
         let topic = place.topic.unwrap_or(GENERAL_TOPIC);
-        let sent = match &outgoing.file {
+        Ok(match &outgoing.file {
             None => {
                 let request = self.client.send_message(place.chat_id, text).message_thread_id(topic);
                 match outgoing.reply_to {
@@ -233,9 +256,7 @@ impl Telegram {
                     None => request.await?,
                 }
             }
-        };
-        self.updates.remember(place, sent.id);
-        Ok(sent.id)
+        })
     }
 
     fn is_photo(path: &Path) -> bool {
@@ -244,7 +265,7 @@ impl Telegram {
             .is_some_and(|extension| ["jpg", "jpeg", "png", "webp"].contains(&extension.to_ascii_lowercase().as_str()))
     }
 
-    pub async fn press(&self, place: Place, message_id: i32, choice: &ButtonChoice) -> Result<PressOutcome> {
+    pub async fn press(&self, place: Place, message_id: i32, choice: &ButtonChoice) -> Result<(PressOutcome, Watcher)> {
         let message = self.message(place, message_id).await?;
         let button = match choice {
             ButtonChoice::Text(text) => ButtonRef::Text(text),
@@ -257,6 +278,7 @@ impl Telegram {
                 format!("Buttons on it: {}.", view.button_names()),
             ));
         }
+        let watcher = self.watch(place);
         let outcome = match message.click(button).await {
             Ok(ClickResult::Answer(answer)) => {
                 PressOutcome::Answer { text: answer.text, alert: answer.is_alert, url: answer.url }
@@ -280,9 +302,9 @@ impl Telegram {
             Err(vaegram::Error::InvalidArgument(reason)) => {
                 return Err(Failure::new(reason, "This button needs a person or the official app."));
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(Failure::of_action(error)),
         };
-        Ok(outcome)
+        Ok((outcome, watcher))
     }
 
     pub async fn close(&self) {
@@ -414,6 +436,16 @@ mod tests {
             })
             .collect();
         assert_eq!(replies, [Some(12), Some(20), Some(12), Some(20)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connecting_waits_until_updates_arrive() {
+        let (client, recorder) = Client::recording();
+        let telegram = Telegram::attach(client);
+        let state = tokio::time::Instant::now();
+        telegram.receive_updates().await.unwrap();
+        assert!(state.elapsed() < START_LIMIT);
+        assert!(!recorder.calls().is_empty());
     }
 
     #[tokio::test(start_paused = true)]

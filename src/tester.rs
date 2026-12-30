@@ -104,7 +104,7 @@ impl Tester {
         let _turn = self.turn(place).await;
         let watcher = self.telegram.watch(place);
         let sent = self.telegram.send(place, &Outgoing { file, ..outgoing }).await?;
-        let seen = watcher.settle(self.reply_timeout, self.quiet).await;
+        let seen = watcher.after(sent).settle(self.reply_timeout, self.quiet).await;
         self.after_action(chat, place, None, seen, sent, mode).await
     }
 
@@ -119,8 +119,7 @@ impl Tester {
         let chat = self.chats.resolve(alias, topic)?;
         let place = self.telegram.place(&chat).await?;
         let _turn = self.turn(place).await;
-        let watcher = self.telegram.watch(place);
-        let outcome = self.telegram.press(place, message_id, &choice).await?;
+        let (outcome, watcher) = self.telegram.press(place, message_id, &choice).await?;
         let seen = match Self::wait_after(&outcome, self.reply_timeout) {
             Some(limit) => watcher.settle(limit, self.quiet).await,
             None => Observation { changes: Vec::new(), timed_out: false },
@@ -159,7 +158,6 @@ impl Tester {
             .filter(|change| change.kind != ChangeKind::Deleted)
             .map(|change| change.message_id)
             .collect();
-        let target = ids.last().copied().unwrap_or(acted_on);
         if ids.is_empty() {
             ids.push(acted_on);
         }
@@ -169,7 +167,7 @@ impl Tester {
                 "Do not repeat the action. Call tg_look to see the chat.",
             )
         })?;
-        let target = messages.iter().any(|message| message.id == target).then_some(target);
+        let target = messages.last().map(|message| message.id);
         let screen = Screen {
             chat: chat.alias,
             topic: chat.topic,
@@ -286,6 +284,16 @@ mod tests {
         let failure = Tester::offline(client).send("private", None, outgoing, PictureMode::None).await.unwrap_err();
         assert_eq!(recorder.sent_texts(42), ["/pay"]);
         assert!(failure.next_step.contains("Do not repeat"));
+    }
+
+    #[test]
+    fn an_unconfirmed_send_does_not_invite_a_second_one() {
+        for error in [vaegram::Error::Timeout, vaegram::Error::Disconnected] {
+            let failure = Failure::of_action(error);
+            assert!(failure.next_step.contains("Do not repeat"), "{failure}");
+        }
+        let refused = vaegram::Error::Rpc(vaegram::RpcError::new(403, "CHAT_WRITE_FORBIDDEN", None));
+        assert!(!Failure::of_action(refused).next_step.contains("Do not repeat"));
     }
 
     #[test]

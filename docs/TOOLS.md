@@ -47,7 +47,6 @@ Presses a button, then waits for the bot.
 ```json
 {
   "chat": "private",
-  "topic": null,
   "press": { "kind": "answer", "text": "Saved", "alert": false },
   "changes": [{ "kind": "edited", "message_id": 482 }],
   "timed_out": false,
@@ -63,12 +62,11 @@ Presses a button, then waits for the bot.
         "rows": [[{ "text": "Pro", "style": "primary", "action": "callback", "value": "plan:pro" }]]
       }
     }
-  ],
-  "picture_error": null
+  ]
 }
 ```
 
-An image block follows the JSON. If the picture fails, `picture_error` says why and the structure is still returned.
+Empty fields are left out. An image block follows the JSON. If the picture fails, `picture_error` says why and the structure is still returned.
 
 `timed_out: true` with no `changes` means the bot did not react. That is a finding, not a tool failure.
 

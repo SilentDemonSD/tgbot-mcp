@@ -12,6 +12,20 @@ impl Failure {
     pub fn new(problem: impl fmt::Display, next_step: impl Into<String>) -> Self {
         Self { problem: problem.to_string(), next_step: next_step.into() }
     }
+
+    pub fn of_action(error: vaegram::Error) -> Self {
+        use vaegram::Error;
+        let maybe_done = match &error {
+            Error::Timeout | Error::Disconnected | Error::Io(_) | Error::Transport(_) => true,
+            Error::Rpc(rpc) => !(300..500).contains(&rpc.code) || rpc.is("RANDOM_ID_DUPLICATE"),
+            _ => false,
+        };
+        if maybe_done {
+            let next_step = "It may have been done. Do not repeat the action. Call tg_look to see the chat.";
+            return Self::new(format!("Telegram did not confirm the action: {error}"), next_step);
+        }
+        error.into()
+    }
 }
 
 impl fmt::Display for Failure {
