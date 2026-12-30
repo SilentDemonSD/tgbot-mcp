@@ -11,7 +11,17 @@ use tokio::time::timeout;
 use crate::error::{Failure, Result};
 
 const SESSION: &str = "tgbot-mcp";
-const IDLE_LIMIT: &str = "1h";
+const VISIBLE_IDLE_LIMIT: &str = "1h";
+const HIDDEN_IDLE_LIMIT: &str = "10m";
+const LEAN_CHROME: &str = "--disable-gpu
+--disable-extensions
+--disable-component-extensions-with-background-pages
+--disable-background-networking
+--disable-component-update
+--disable-sync
+--renderer-process-limit=1
+--js-flags=--optimize-for-size
+--disable-features=SpareRendererForSitePerProcess,Translate,OptimizationHints,MediaRouter";
 const COMMAND_LIMIT: Duration = Duration::from_secs(45);
 
 #[derive(Debug, Clone, Deserialize)]
@@ -45,8 +55,9 @@ impl AgentBrowser {
         command
             .args(["--session", SESSION, "--profile"])
             .arg(&self.profile)
-            .args(["--idle-timeout", IDLE_LIMIT])
+            .args(["--idle-timeout", if visible { VISIBLE_IDLE_LIMIT } else { HIDDEN_IDLE_LIMIT }])
             .args(["--headed", if visible { "true" } else { "false" }])
+            .env("AGENT_BROWSER_ARGS", LEAN_CHROME)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

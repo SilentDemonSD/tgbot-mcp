@@ -22,7 +22,7 @@ Chats, set up with the spare account:
 
 ### Browser window
 
-The browser is visible, so you can watch what the agent sees. To hide it:
+The browser is visible, so you can watch what the agent sees. It closes after an hour without use. A hidden one closes after 10 minutes. To hide it:
 
 ```toml
 [browser]

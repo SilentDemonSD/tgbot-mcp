@@ -93,7 +93,21 @@ The page size and colours are sent with every capture. That costs about 13 ms, r
 
 On Windows, opening the window sometimes takes keyboard focus. Captures in an open window do not. `agent-browser tab` can restore a minimized window but took focus when tested, so it is not used.
 
-The browser closes after an hour without use, visible or hidden, and the next capture starts it again.
+The browser closes when unused, after an hour if visible and after 10 minutes if hidden. The next capture starts it again.
+
+## Browser memory
+
+Memory used by all browser processes on the Telegram Web login page, measured on Windows 11 in December 2026:
+
+| Browser | Memory | Used |
+|---|---|---|
+| Chrome, normal settings | About 370 MB | No |
+| Chrome, lean settings | About 212 MB | **Yes** |
+| `chrome-headless-shell` | About 145 MB | No. It draws code text in another font, and it can't show a window. Going back to an older Chrome also lost saved data |
+| Firefox through `agent-browser` | Not measured | No. It can't keep a saved login |
+| Lightpanda | Not measured | No. It can't draw a real page |
+
+The lean settings turn off graphics acceleration, extensions and background services. On a test page, 0.004% of the pixels changed visibly and the capture time stayed the same.
 
 ## Sessions and security
 
