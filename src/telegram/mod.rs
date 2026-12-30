@@ -4,9 +4,9 @@ mod watcher;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
-use tokio::sync::{Mutex, broadcast};
 use vaegram::filters;
 use vaegram::types::{ButtonRef, ClickResult, Message, Text};
 use vaegram::{Client, ClientBuilder};
@@ -14,15 +14,15 @@ use vaegram::{Client, ClientBuilder};
 use crate::chats::AllowedChat;
 use crate::config::{ChatId, Config};
 use crate::error::{Failure, Result};
-use crate::screen::{ChangeKind, MessageView, PressOutcome};
+use crate::screen::{Change, ChangeKind, MessageView, PressOutcome};
 
 pub use mapping::MessageMapper;
+use watcher::Updates;
 pub use watcher::{Observation, Watcher};
-use watcher::{SeenMessages, Update};
 
 const GENERAL_TOPIC: i32 = 1;
 const PEER_LOOKUP_DIALOGS: usize = 200;
-const UPDATE_BUFFER: usize = 256;
+const RESTART_DELAY: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Place {
@@ -45,14 +45,13 @@ pub struct Outgoing {
 
 pub struct Telegram {
     client: Client,
-    updates: broadcast::Sender<Update>,
-    seen: Arc<SeenMessages>,
+    updates: Arc<Updates>,
     chat_ids: Mutex<HashMap<ChatId, i64>>,
 }
 
 impl Telegram {
     fn builder(config: &Config) -> ClientBuilder {
-        Client::builder("account", config.api_id, config.api_hash.clone()).workdir(&config.data_dir)
+        Client::builder("account", config.api_id, config.api_hash.clone()).workdir(&config.data_dir).catch_up(false)
     }
 
     pub async fn login(config: &Config) -> Result<String> {
@@ -77,53 +76,47 @@ impl Telegram {
             return Err(not_logged_in());
         }
         let telegram = Self::attach(client);
-        let runner = telegram.client.clone();
-        tokio::spawn(async move {
-            if let Err(error) = runner.run().await {
-                eprintln!("telegram updates stopped: {error}");
-            }
-        });
+        tokio::spawn(Self::listen(telegram.client.clone()));
         Ok(telegram)
     }
 
-    pub fn attach(client: Client) -> Self {
-        let (updates, _) = broadcast::channel(UPDATE_BUFFER);
-        let seen = Arc::new(SeenMessages::default());
-        let telegram = Self { client, updates, seen, chat_ids: Mutex::default() };
-        telegram.register_handlers();
-        telegram
+    async fn listen(client: Client) {
+        while let Err(error) = client.run().await {
+            eprintln!("telegram updates stopped: {error}");
+            if matches!(error, vaegram::Error::Disconnected) {
+                break;
+            }
+            tokio::time::sleep(RESTART_DELAY).await;
+        }
     }
 
-    fn register_handlers(&self) {
-        let (sender, seen) = (self.updates.clone(), self.seen.clone());
-        self.client.on_message(filters::all(), move |message| {
-            Self::publish(&sender, &seen, &message, ChangeKind::New);
+    pub fn attach(client: Client) -> Self {
+        let updates = Arc::new(Updates::default());
+        let deletions = updates.clone();
+        client.on_deleted_messages(filters::all(), move |deleted| {
+            deletions.delete(deleted.chat.map(|chat| chat.id), &deleted.message_ids);
             async { Ok(()) }
         });
-        let (sender, seen) = (self.updates.clone(), self.seen.clone());
-        self.client.on_edited_message(filters::all(), move |message| {
-            Self::publish(&sender, &seen, &message, ChangeKind::Edited);
-            async { Ok(()) }
-        });
-        let (sender, seen) = (self.updates.clone(), self.seen.clone());
-        self.client.on_deleted_messages(filters::all(), move |deleted| {
-            for message_id in deleted.message_ids {
-                let place = match &deleted.chat {
-                    Some(chat) => seen.place(chat.id, message_id).or(Some(Place { chat_id: chat.id, topic: None })),
-                    None => seen.place_without_chat(message_id),
-                };
-                if let Some(place) = place {
-                    let _ = sender.send(Update { place, message_id, kind: ChangeKind::Deleted });
-                }
+        Self { client, updates, chat_ids: Mutex::default() }
+    }
+
+    fn follow(&self, chat_id: i64) {
+        let updates = self.updates.clone();
+        self.client.on_message(filters::chat(chat_id), move |message| {
+            let place = Self::place_of(&message);
+            updates.remember(place, message.id);
+            if !message.outgoing {
+                updates.publish(place, Change { kind: ChangeKind::New, message_id: message.id });
             }
             async { Ok(()) }
         });
-    }
-
-    fn publish(sender: &broadcast::Sender<Update>, seen: &SeenMessages, message: &Message, kind: ChangeKind) {
-        let place = Self::place_of(message);
-        seen.remember(place, message.id);
-        let _ = sender.send(Update { place, message_id: message.id, kind });
+        let updates = self.updates.clone();
+        self.client.on_edited_message(filters::chat(chat_id), move |message| {
+            let place = Self::place_of(&message);
+            updates.remember(place, message.id);
+            updates.publish(place, Change { kind: ChangeKind::Edited, message_id: message.id });
+            async { Ok(()) }
+        });
     }
 
     fn place_of(message: &Message) -> Place {
@@ -136,12 +129,15 @@ impl Telegram {
     }
 
     pub async fn place(&self, chat: &AllowedChat) -> Result<Place> {
-        let mut chat_ids = self.chat_ids.lock().await;
-        let chat_id = match chat_ids.get(&chat.id) {
-            Some(id) => *id,
+        let known = self.chat_ids.lock().unwrap_or_else(PoisonError::into_inner).get(&chat.id).copied();
+        let chat_id = match known {
+            Some(id) => id,
             None => {
                 let id = self.find_chat(&chat.id).await?;
-                chat_ids.insert(chat.id.clone(), id);
+                let mut chat_ids = self.chat_ids.lock().unwrap_or_else(PoisonError::into_inner);
+                if chat_ids.insert(chat.id.clone(), id).is_none() {
+                    self.follow(id);
+                }
                 id
             }
         };
@@ -162,7 +158,7 @@ impl Telegram {
     }
 
     pub fn watch(&self, place: Place) -> Watcher {
-        Watcher::new(self.updates.subscribe(), place)
+        self.updates.watch(place)
     }
 
     pub async fn recent(&self, place: Place, limit: usize) -> Result<Vec<MessageView>> {
@@ -185,7 +181,7 @@ impl Telegram {
     async fn describe(&self, place: Place, messages: Vec<Message>) -> Result<Vec<MessageView>> {
         let mut views = Vec::with_capacity(messages.len());
         for message in messages.into_iter().filter(|message| Self::belongs(message, place)) {
-            self.seen.remember(place, message.id);
+            self.updates.remember(Self::place_of(&message), message.id);
             let partial = message.rich_message.as_ref().is_some_and(|rich| rich.is_partial);
             let full = if partial { self.client.get_rich_message(place.chat_id, message.id).await? } else { None };
             views.push(MessageMapper::view(full.as_ref().unwrap_or(&message)));
@@ -214,39 +210,31 @@ impl Telegram {
 
     pub async fn send(&self, place: Place, outgoing: &Outgoing) -> Result<i32> {
         let text = Text::new().plain(outgoing.text.clone().unwrap_or_default());
+        let topic = place.topic.unwrap_or(GENERAL_TOPIC);
         let sent = match &outgoing.file {
             None => {
-                let mut request = self.client.send_message(place.chat_id, text);
-                if let Some(topic) = place.topic {
-                    request = request.message_thread_id(topic);
+                let request = self.client.send_message(place.chat_id, text).message_thread_id(topic);
+                match outgoing.reply_to {
+                    Some(id) => request.reply_to(id).await?,
+                    None => request.await?,
                 }
-                if let Some(message_id) = outgoing.reply_to {
-                    request = request.reply_to(message_id);
-                }
-                request.await?
             }
             Some(path) if Self::is_photo(path) => {
-                let mut request = self.client.send_photo(place.chat_id, path).caption(text);
-                if let Some(topic) = place.topic {
-                    request = request.message_thread_id(topic);
+                let request = self.client.send_photo(place.chat_id, path).caption(text).message_thread_id(topic);
+                match outgoing.reply_to {
+                    Some(id) => request.reply_to(id).await?,
+                    None => request.await?,
                 }
-                if let Some(message_id) = outgoing.reply_to {
-                    request = request.reply_to(message_id);
-                }
-                request.await?
             }
             Some(path) => {
-                let mut request = self.client.send_document(place.chat_id, path).caption(text);
-                if let Some(topic) = place.topic {
-                    request = request.message_thread_id(topic);
+                let request = self.client.send_document(place.chat_id, path).caption(text).message_thread_id(topic);
+                match outgoing.reply_to {
+                    Some(id) => request.reply_to(id).await?,
+                    None => request.await?,
                 }
-                if let Some(message_id) = outgoing.reply_to {
-                    request = request.reply_to(message_id);
-                }
-                request.await?
             }
         };
-        self.seen.remember(place, sent.id);
+        self.updates.remember(place, sent.id);
         Ok(sent.id)
     }
 
@@ -273,7 +261,10 @@ impl Telegram {
             Ok(ClickResult::Answer(answer)) => {
                 PressOutcome::Answer { text: answer.text, alert: answer.is_alert, url: answer.url }
             }
-            Ok(ClickResult::Sent(sent)) => PressOutcome::SentText { message_id: sent.id },
+            Ok(ClickResult::Sent(sent)) => {
+                self.updates.remember(place, sent.id);
+                PressOutcome::SentText { message_id: sent.id }
+            }
             Ok(ClickResult::Url(url)) => PressOutcome::Url { url },
             Ok(ClickResult::SwitchInline { query, is_same_chat, .. }) => {
                 PressOutcome::SwitchInline { query, same_chat: is_same_chat }
@@ -302,19 +293,21 @@ impl Telegram {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
-    use vaegram::test::{TestChat, TestMessage, TestUser};
+    use vaegram::Error;
+    use vaegram::test::{CallKind, TestBuilder, TestChat, TestMessage, TestUser};
 
-    #[tokio::test]
+    const FORUM: i64 = -1_001_234_567_890;
+
+    #[tokio::test(start_paused = true)]
     async fn a_reply_in_the_watched_topic_is_observed_and_others_are_not() {
         let (client, recorder) = Client::recording();
         let telegram = Telegram::attach(client);
-        let watcher = telegram.watch(Place { chat_id: -1005, topic: Some(12) });
-        let forum = || TestChat::supergroup(-1005).forum(true);
+        let watcher = telegram.watch(followed(&telegram, FORUM, Some(12)).await);
+        let forum = || TestChat::supergroup(FORUM).forum(true);
         recorder.feed(TestMessage::in_chat(forum(), TestUser::new(7), "other").id(1).thread_id(15)).await;
         recorder.feed(TestMessage::in_chat(forum(), TestUser::new(7), "mine").id(2).thread_id(12)).await;
         recorder.feed(TestMessage::private(7, "private").id(3)).await;
-        let seen = watcher.settle(Duration::from_millis(200), Duration::from_millis(20)).await;
+        let seen = watcher.settle(LIMIT, QUIET).await;
         assert_eq!(seen.changes.iter().map(|change| change.message_id).collect::<Vec<_>>(), [2]);
     }
 
@@ -325,5 +318,114 @@ mod tests {
         let outgoing = Outgoing { text: Some("/start <b>x</b>".into()), ..Outgoing::default() };
         telegram.send(Place { chat_id: 42, topic: None }, &outgoing).await.unwrap();
         assert_eq!(recorder.sent_texts(42), ["/start <b>x</b>"]);
+    }
+
+    const LIMIT: Duration = Duration::from_secs(8);
+    const QUIET: Duration = Duration::from_millis(700);
+
+    async fn followed(telegram: &Telegram, id: i64, topic: Option<i32>) -> Place {
+        telegram.place(&AllowedChat { alias: "chat".into(), id: ChatId::Number(id), topic }).await.unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_accounts_own_message_does_not_end_the_wait() {
+        let (client, recorder) = Client::recording();
+        let telegram = Telegram::attach(client);
+        let watcher = telegram.watch(followed(&telegram, 7, None).await);
+        recorder.feed(TestMessage::private(7, "/start").id(1).outgoing(true)).await;
+        let (seen, ()) = tokio::join!(watcher.settle(LIMIT, QUIET), async {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            recorder.feed(TestMessage::private(7, "Welcome").id(2)).await;
+        });
+        assert_eq!(seen.changes, [Change { kind: ChangeKind::New, message_id: 2 }]);
+        assert!(!seen.timed_out);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_chat_without_a_configured_topic_hears_every_topic() {
+        let (client, recorder) = Client::recording();
+        let telegram = Telegram::attach(client);
+        let watcher = telegram.watch(followed(&telegram, 7, None).await);
+        recorder.feed(TestMessage::private(7, "in a thread").id(2).thread_id(5)).await;
+        assert_eq!(watcher.settle(LIMIT, QUIET).await.changes, [Change { kind: ChangeKind::New, message_id: 2 }]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_burst_before_settling_loses_nothing() {
+        let (client, recorder) = Client::recording();
+        let telegram = Telegram::attach(client);
+        let watcher = telegram.watch(followed(&telegram, 7, None).await);
+        for id in 1..=300 {
+            recorder.feed(TestMessage::private(7, "tick").id(id)).await;
+        }
+        assert_eq!(watcher.settle(LIMIT, QUIET).await.changes.len(), 300);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn deletions_reach_only_the_topic_they_belong_to() {
+        let (client, recorder) = Client::recording();
+        let telegram = Telegram::attach(client);
+        let place = followed(&telegram, FORUM, Some(12)).await;
+        let (topic, whole_chat) = (telegram.watch(place), telegram.watch(Place { topic: None, ..place }));
+        let message = |id, topic| {
+            TestMessage::in_chat(TestChat::supergroup(FORUM).forum(true), TestUser::new(7), "x")
+                .id(id)
+                .thread_id(topic)
+                .outgoing(true)
+        };
+        recorder.feed(message(1, 12)).await;
+        recorder.feed(message(2, 15)).await;
+        telegram.updates.delete(Some(FORUM), &[1, 2, 3]);
+        let ids = |seen: Observation| seen.changes.iter().map(|change| change.message_id).collect::<Vec<_>>();
+        assert_eq!(ids(topic.settle(LIMIT, QUIET).await), [1]);
+        assert_eq!(ids(whole_chat.settle(LIMIT, QUIET).await), [1, 2, 3]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn deletions_without_a_chat_are_matched_by_message_and_other_chats_are_not_recorded() {
+        let (client, recorder) = Client::recording();
+        let telegram = Telegram::attach(client);
+        let watcher = telegram.watch(followed(&telegram, 7, None).await);
+        let unconfigured = telegram.watch(Place { chat_id: 8, topic: None });
+        recorder.feed(TestMessage::private(7, "mine").id(1).outgoing(true)).await;
+        recorder.feed(TestMessage::private(8, "not configured").id(2)).await;
+        telegram.updates.delete(None, &[1, 2]);
+        assert_eq!(watcher.settle(LIMIT, QUIET).await.changes, [Change { kind: ChangeKind::Deleted, message_id: 1 }]);
+        assert_eq!(unconfigured.settle(LIMIT, QUIET).await.changes, []);
+    }
+
+    #[tokio::test]
+    async fn topics_and_replies_reach_every_kind_of_message() {
+        let (client, recorder) = Client::recording();
+        let telegram = Telegram::attach(client);
+        let place = followed(&telegram, FORUM, Some(12)).await;
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        for (file, reply_to) in [(None, None), (None, Some(20)), (Some(file.clone()), None), (Some(file), Some(20))] {
+            telegram.send(place, &Outgoing { text: Some("hi".into()), file, reply_to }).await.unwrap();
+        }
+        let replies: Vec<_> = recorder
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call.kind {
+                CallKind::SendMessage { reply_to_message_id, .. } | CallKind::SendMedia { reply_to_message_id, .. } => {
+                    Some(reply_to_message_id)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(replies, [Some(12), Some(20), Some(12), Some(20)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn updates_resume_after_a_failed_start() {
+        let (client, script) = TestBuilder::new().user(1000, false).scripted();
+        script.auto_reply(true).fail_next("updates.getState", Error::Timeout);
+        let telegram = Telegram::attach(client.clone());
+        let watcher = telegram.watch(followed(&telegram, 7, None).await);
+        let listener = tokio::spawn(Telegram::listen(client));
+        tokio::time::sleep(RESTART_DELAY * 2).await;
+        script.push_stream(TestMessage::private(7, "hello").id(2)).await.unwrap();
+        assert_eq!(watcher.settle(LIMIT, QUIET).await.changes.len(), 1);
+        listener.abort();
     }
 }
