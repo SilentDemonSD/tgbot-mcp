@@ -69,7 +69,7 @@ tester            look, send, press
 
 | Decision | Reason |
 |---|---|
-| One hidden browser stays open | Loading Telegram Web took about 2.5 s on the development PC |
+| One browser stays open | Loading Telegram Web took about 2.5 s on the development PC |
 | Chats change by link, without a reload | Avoids that load |
 | Open, wait and capture run as one `agent-browser batch` | Each separate command cost about 0.7 s |
 | Telegram work never goes through the browser | MTProto is faster and exact |
@@ -78,10 +78,27 @@ tester            look, send, press
 
 One lock guards the browser because it has one page. Telegram calls do not wait for it.
 
+## Browser window
+
+The window is visible unless `visible = false` is set under `[browser]`. `login-web` always shows it. The picture size is the same either way.
+
+| Event | What happens |
+|---|---|
+| `visible` changed while the browser is running | `agent-browser` restarts the browser in the new mode |
+| Window closed between captures | The next capture opens it again |
+| Window minimized | Chrome cannot capture it, so setting the page size fails. The browser is restarted once and the capture is repeated |
+| The repeat fails too | The error is returned. There is no further retry |
+
+The page size and colours are sent with every capture. That costs about 13 ms, restores them after a restart, and catches a minimized window at once instead of after a 30 s wait.
+
+On Windows, opening the window sometimes takes keyboard focus. Captures in an open window do not. `agent-browser tab` can restore a minimized window but took focus when tested, so it is not used.
+
+A visible window has no idle timeout. `agent-browser` closes a hidden browser after an hour without use, and the next capture starts it again.
+
 ## Sessions and security
 
 - The `vaegram` session file and the browser profile each give **full access to the account**. Both live in `data_dir`, outside the repository. Use a spare account.
-- `agent-browser` runs in its own hidden session named `tgbot-mcp`, separate from the shared browser other agents use.
+- `agent-browser` runs in its own session named `tgbot-mcp`, separate from the shared browser other agents use.
 - `api_id` and `api_hash` live in `tgbot-mcp.toml`, which git ignores.
 - The bot token is never needed.
 - Message text comes from other people. The server labels it as untrusted so agents treat it as data.

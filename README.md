@@ -65,6 +65,8 @@ tgbot-mcp login-web
 tgbot-mcp probe
 ```
 
+Telegram Web runs in a browser window you can watch. To hide it, set `visible = false` under `[browser]`.
+
 `probe` opens each chat, saves a picture and its structure, and prints the time taken. It sends nothing.
 
 **4. Connect your agent.** For Claude Code:
@@ -92,7 +94,7 @@ Early preview. What has and hasn't been checked:
 | | |
 |:--|:--|
 | MCP over stdio, chat allowlist, topic filtering, button and rich message mapping | Covered by automated tests |
-| Hidden Telegram Web, including spotting a missing login | Tested on Windows against the real site |
+| Telegram Web in a visible or hidden browser, including spotting a missing login | Tested on Windows against the real site |
 | Screenshots and button presses in real, logged-in chats | **Not tested yet** |
 | Mini Apps, channel comments, several accounts | Not built yet |
 
@@ -110,7 +112,7 @@ cargo test -- --include-ignored
 cargo clippy --all-targets -- -D warnings
 ```
 
-The second command also opens Telegram Web in a hidden browser. No account is needed.
+The second command also opens Telegram Web in a visible and then a hidden browser. No account is needed.
 
 ## Documentation
 

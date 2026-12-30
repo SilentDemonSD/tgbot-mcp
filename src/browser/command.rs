@@ -30,20 +30,21 @@ impl Step {
 
 pub struct AgentBrowser {
     command: String,
+    visible: bool,
     profile: PathBuf,
 }
 
 impl AgentBrowser {
-    pub fn new(command: &str, profile: PathBuf) -> Self {
-        Self { command: command.into(), profile }
+    pub fn new(command: &str, visible: bool, profile: PathBuf) -> Self {
+        Self { command: command.into(), visible, profile }
     }
 
-    fn command(&self, headed: bool) -> Command {
+    fn command(&self, visible: bool) -> Command {
         let mut command = Command::new(&self.command);
         command
             .args(["--session", SESSION, "--profile"])
             .arg(&self.profile)
-            .args(["--headed", if headed { "true" } else { "false" }])
+            .args(["--headed", if visible { "true" } else { "false" }])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -72,12 +73,17 @@ impl AgentBrowser {
     }
 
     pub async fn batch(&self, commands: &[Vec<String>]) -> Result<Vec<Step>> {
-        self.batch_in(false, commands, COMMAND_LIMIT).await
+        let steps = self.batch_in(self.command(self.visible), commands, COMMAND_LIMIT).await?;
+        if steps.first().is_none_or(|step| step.success) {
+            return Ok(steps);
+        }
+        let mut relaunch = self.command(self.visible);
+        relaunch.arg("--relaunch");
+        self.batch_in(relaunch, commands, COMMAND_LIMIT).await
     }
 
-    async fn batch_in(&self, headed: bool, commands: &[Vec<String>], limit: Duration) -> Result<Vec<Step>> {
+    async fn batch_in(&self, mut command: Command, commands: &[Vec<String>], limit: Duration) -> Result<Vec<Step>> {
         let input = serde_json::to_vec(commands).map_err(|error| Failure::new(error, "Report this as a bug."))?;
-        let mut command = self.command(headed);
         command.args(["batch", "--bail", "--json"]);
         let output = self.run(command, input, limit).await?;
         serde_json::from_slice(&output).map_err(|error| {
@@ -91,7 +97,7 @@ impl AgentBrowser {
     pub async fn wait_in_window(&self, url: &str, condition: &str, limit: Duration) -> Result<()> {
         let wait = ["wait", "--fn", condition, "--timeout", &limit.as_millis().to_string()].map(String::from).to_vec();
         let commands = [vec!["open".into(), url.into()], wait];
-        let steps = self.batch_in(true, &commands, limit + COMMAND_LIMIT).await?;
+        let steps = self.batch_in(self.command(true), &commands, limit + COMMAND_LIMIT).await?;
         match steps.iter().find(|step| !step.success) {
             None => Ok(()),
             Some(_) => Err(Failure::new("The web login was not finished", "Run `tgbot-mcp login-web` again.")),
@@ -99,7 +105,7 @@ impl AgentBrowser {
     }
 
     pub async fn close(&self) -> Result<()> {
-        let mut command = self.command(false);
+        let mut command = self.command(self.visible);
         command.arg("close");
         self.run(command, Vec::new(), COMMAND_LIMIT).await.map(drop)
     }

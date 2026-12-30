@@ -42,7 +42,11 @@ impl Camera {
         let (width, height) = (config.browser.width.to_string(), config.browser.height.to_string());
         let scheme = if config.browser.dark { "dark" } else { "light" };
         Self {
-            browser: AgentBrowser::new(&config.browser.command, config.data_dir.join("browser")),
+            browser: AgentBrowser::new(
+                &config.browser.command,
+                config.browser.visible,
+                config.data_dir.join("browser"),
+            ),
             picture_path: config.data_dir.join("picture.png"),
             setup: [
                 words(&["set", "viewport", &width, &height, "2"]),

@@ -27,6 +27,7 @@ pub struct Config {
 #[serde(default, deny_unknown_fields)]
 pub struct BrowserConfig {
     pub command: String,
+    pub visible: bool,
     pub width: u32,
     pub height: u32,
     pub dark: bool,
@@ -49,7 +50,7 @@ pub enum ChatEntry {
 impl Default for BrowserConfig {
     fn default() -> Self {
         let command = if cfg!(windows) { "agent-browser.cmd" } else { "agent-browser" };
-        Self { command: command.into(), width: 420, height: 860, dark: false }
+        Self { command: command.into(), visible: true, width: 420, height: 860, dark: false }
     }
 }
 
@@ -104,6 +105,14 @@ mod tests {
         if cfg!(windows) {
             assert_eq!(config.unwrap().chats.len(), 4);
         }
+    }
+
+    #[test]
+    fn browser_is_visible_unless_turned_off() {
+        let shown = "api_id = 1\napi_hash = \"x\"\ndata_dir = '/data'\nchats = { private = \"@bot\" }\n[browser]\n";
+        let shown = shown.replace("/data", if cfg!(windows) { "C:/data" } else { "/data" });
+        assert!(Config::parse(&shown).unwrap().browser.visible);
+        assert!(!Config::parse(&format!("{shown}visible = false")).unwrap().browser.visible);
     }
 
     #[test]

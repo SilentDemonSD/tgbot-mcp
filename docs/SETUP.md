@@ -20,6 +20,21 @@ Chats, set up with the spare account:
 | Channel | Make the bot an admin so it can post |
 | Forum | Turn on topics in a group, then add the bot |
 
+### Browser window
+
+The browser is visible, so you can watch what the agent sees. To hide it:
+
+```toml
+[browser]
+visible = false
+```
+
+Restart the MCP server after changing this. `login-web` always shows a window.
+
+You can cover the window, move it or close it. If you close or minimize it, the next picture opens it again. Opening the window can take keyboard focus. Later pictures do not.
+
+On Windows, each picture is about 40 ms faster if `command` points straight at the program instead of `agent-browser.cmd`. With npm it is usually `C:/Users/you/AppData/Roaming/npm/node_modules/agent-browser/bin/agent-browser-win32-x64.exe`.
+
 ## 2. Log in
 
 ```
