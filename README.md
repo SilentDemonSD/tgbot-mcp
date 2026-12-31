@@ -40,9 +40,21 @@ Designed for private chats, groups, channels and forum topics. Every input and o
 
 ## Quick start
 
-You need Rust 1.88 or newer, Chrome or [another browser](docs/SETUP.md#browser), [`agent-browser`](https://github.com/vercel-labs/agent-browser), a **spare** Telegram account, and an `api_id` and `api_hash` from [my.telegram.org](https://my.telegram.org).
+You need Chrome or [another browser](docs/SETUP.md#browser), [`agent-browser`](https://github.com/vercel-labs/agent-browser), a **spare** Telegram account, and an `api_id` and `api_hash` from [my.telegram.org](https://my.telegram.org).
 
 **1. Install**
+
+Download the ready-made program. You don't need Rust.
+
+| System | Download |
+|:--|:--|
+| Windows | [x64](https://github.com/SilentDemonSD/tgbot-mcp/releases/latest/download/tgbot-mcp-x86_64-pc-windows-msvc.zip) |
+| Linux | [x64](https://github.com/SilentDemonSD/tgbot-mcp/releases/latest/download/tgbot-mcp-x86_64-unknown-linux-musl.tar.gz) · [ARM64](https://github.com/SilentDemonSD/tgbot-mcp/releases/latest/download/tgbot-mcp-aarch64-unknown-linux-musl.tar.gz) |
+| macOS | [Apple silicon](https://github.com/SilentDemonSD/tgbot-mcp/releases/latest/download/tgbot-mcp-aarch64-apple-darwin.tar.gz) · [Intel](https://github.com/SilentDemonSD/tgbot-mcp/releases/latest/download/tgbot-mcp-x86_64-apple-darwin.tar.gz) |
+
+Unpack it into a folder on your `PATH`.
+
+To build it yourself with Rust 1.88 or newer:
 
 ```bash
 cargo install --locked --git https://github.com/SilentDemonSD/tgbot-mcp
@@ -110,8 +122,9 @@ Early preview. What has and hasn't been checked:
 | Refusing other chats, other topics, foreign replies and private files | Covered by automated tests |
 | Telegram Web in a visible or hidden browser, reading its login code, blocking other sites | Tested on Windows against the real site |
 | Approving the web login with a real account | Tested on Windows |
-| Screenshots, sending commands and link buttons in a real bot chat | Tested on Windows |
-| Menu buttons, file uploads, topics and two-step password | **Not tested with a real account yet** |
+| Screenshots, commands, link and menu buttons, edits and deletions in a real bot chat | Tested on Windows |
+| File uploads, topics and two-step password | **Not tested with a real account yet** |
+| Using a real bot on Linux and macOS | **Not tested yet** |
 | Mini Apps, channel comments, several accounts | Not built yet |
 
 Telegram Web can differ slightly from the phone apps.

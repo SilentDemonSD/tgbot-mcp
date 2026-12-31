@@ -90,7 +90,7 @@ async fn the_chosen_program_is_started_in_both_modes() {
             program.display()
         )));
         camera.capture(&ROUTE, Shot::Chat).await.unwrap_err();
-        let calls = std::fs::read_to_string(workspace.folder.join("calls")).unwrap();
+        let calls = std::fs::read_to_string(workspace.folder.join("calls")).unwrap().replace('"', "");
         let expected = [format!("--headed {visible}"), format!("--executable-path {}", program.display())];
         assert!(calls.lines().all(|call| expected.iter().all(|part| call.contains(part))), "{calls}");
     }

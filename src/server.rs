@@ -278,7 +278,11 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_login_is_freed_only_after_the_last_call_goes_idle() {
-        let config = "api_id = 1\napi_hash = 'x'\ndata_dir = 'C:/none'\n[chats]\nprivate = 42\n[browser]\ncommand = 'missing-browser'\n";
+        let folder = std::env::temp_dir().join("tgbot-mcp-none");
+        let config = &format!(
+            "api_id = 1\napi_hash = 'x'\ndata_dir = '{}'\n[chats]\nprivate = 42\n[browser]\ncommand = 'missing-browser'\n",
+            folder.display()
+        );
         let server = TelegramUiServer::new(Config::parse(config).unwrap());
         let client = vaegram::Client::offline();
         *server.tester.write().await = Some(Tester::assemble(&server.config, Telegram::attach(client)));
