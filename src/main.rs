@@ -11,7 +11,7 @@ use tgbot_mcp::server::TelegramUiServer;
 use tgbot_mcp::telegram::Telegram;
 use tgbot_mcp::tester::{PictureMode, Tester};
 
-const USAGE: &str = "Usage: tgbot-mcp <serve|login|login-web|probe> [--config <path>]";
+const USAGE: &str = "Usage: tgbot-mcp <serve|login|probe> [--config <path>]";
 const PROBE_MESSAGES: usize = 5;
 
 struct App {
@@ -24,7 +24,7 @@ impl App {
         let mut arguments = arguments.into_iter();
         let command = arguments.next().ok_or_else(|| Failure::new("No command given", USAGE))?;
         let config = match (arguments.next().as_deref(), arguments.next()) {
-            (None, _) => PathBuf::from("tgbot-mcp.toml"),
+            (None, _) => Config::default_path()?,
             (Some("--config"), Some(path)) => PathBuf::from(path),
             _ => return Err(Failure::new("Unknown arguments", USAGE)),
         };
@@ -33,24 +33,31 @@ impl App {
 
     async fn run(&self) -> Result<()> {
         let command = self.command.as_str();
-        if !["serve", "login", "login-web", "probe"].contains(&command) {
+        if !["serve", "login", "probe"].contains(&command) {
             return Err(Failure::new(format!("Unknown command `{command}`"), USAGE));
         }
         let config = Config::load(&self.config).await?;
         match command {
             "serve" => Self::serve(config).await,
-            "login" => {
-                println!("Logged in as {}", Telegram::login(&config).await?);
-                Ok(())
-            }
-            "login-web" => {
-                println!("Log in to the same account in the window that opens. Waiting up to 5 minutes.");
-                Camera::new(&config).login().await?;
-                println!("Telegram Web is logged in.");
-                Ok(())
-            }
+            "login" => Self::login(config).await,
             _ => Self::probe(config).await,
         }
+    }
+
+    async fn login(config: Config) -> Result<()> {
+        let telegram = Telegram::login(&config).await?;
+        let result = Self::login_web(&config, &telegram).await;
+        telegram.close().await;
+        result
+    }
+
+    async fn login_web(config: &Config, telegram: &Telegram) -> Result<()> {
+        let (account, name) = telegram.account().await?;
+        println!("Logged in as {name}.");
+        println!("Logging in Telegram Web with the same account. If it asks for your password, type it in the window.");
+        Camera::new(config).login(account, async |token| telegram.approve_web_login(token).await).await?;
+        println!("Done. You don't need to log in again.");
+        Ok(())
     }
 
     async fn serve(config: Config) -> Result<()> {

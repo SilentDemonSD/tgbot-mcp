@@ -9,7 +9,9 @@
 
 ## 1. Configure
 
-Copy `tgbot-mcp.example.toml` to `tgbot-mcp.toml` and fill it in. Git ignores that file.
+Copy `tgbot-mcp.example.toml` to `.tgbot-mcp/tgbot-mcp.toml` in your home folder and fill it in. To keep it elsewhere, add `--config <path>` to every command.
+
+The current folder is never searched, so a project an agent opens can't supply its own config.
 
 Chats, set up with the spare account:
 
@@ -29,11 +31,9 @@ The browser is visible, so you can watch what the agent sees. It closes after an
 visible = false
 ```
 
-Restart the MCP server after changing this. `login-web` always shows a window.
+Restart the MCP server after changing this. `login` always shows a window.
 
 You can cover the window, move it or close it. If you close or minimize it, the next picture opens it again. Opening the window can take keyboard focus. Later pictures do not.
-
-On Windows, each picture is about 40 ms faster if `command` points straight at the program instead of `agent-browser.cmd`. With npm it is usually `C:/Users/you/AppData/Roaming/npm/node_modules/agent-browser/bin/agent-browser-win32-x64.exe`.
 
 #### Least memory
 
@@ -46,16 +46,24 @@ chrome = "D:/browsers/chrome-win64/chrome.exe"
 headless_shell = "D:/browsers/chrome-headless-shell-win64/chrome-headless-shell.exe"
 ```
 
-`login-web` then uses that `chrome`. Update both together. If you change these settings after logging in, you may need to run `login-web` again. These copies do not update themselves, so replace them now and then for security fixes.
+`login` then uses that `chrome`. Update both together. If you change these settings after logging in, you may need to run `login` again. These copies do not update themselves, so replace them now and then for security fixes.
 
 ## 2. Log in
 
 ```
 tgbot-mcp login
-tgbot-mcp login-web
 ```
 
-`login` asks for the phone number, code and password in the terminal. `login-web` opens a visible Telegram Web window. Log in to the **same account** there. The window closes once the login is detected.
+`login` does everything once:
+
+1. It asks for the phone number, code and password in the terminal. If the account is already logged in, it skips this.
+2. It opens Telegram Web, reads the login code shown there and approves it with the same account.
+3. If the account has a two-step password, Telegram Web may ask for it too. Type it in the window.
+4. The window closes once the login is detected.
+
+If the code can't be read, scan it with your phone or log in by hand in the same window. You have 5 minutes.
+
+Both logins stay in `data_dir` and are reused every time. Telegram lists them under Settings > Devices, where you can end them. If you log in with a different account, the old Telegram Web login is removed from this computer first. Stop the MCP server before running `login` again, because only one program can use the login at a time.
 
 ## 3. Check
 
@@ -68,5 +76,26 @@ This opens every configured chat, saves its structure and picture in `data_dir/p
 ## 4. Connect an agent
 
 ```
-claude mcp add tgbot -- tgbot-mcp serve --config E:/Projects/TGUI-MCP/tgbot-mcp.toml
+claude mcp add tgbot -- tgbot-mcp serve
 ```
+
+## Protect the login
+
+`tgbot-mcp` never gives the login to the agent. An agent with its own shell or file tools could still open `data_dir`, or control the browser session directly. Block both. For Claude Code, add this to `~/.claude/settings.json` with your own `data_dir`:
+
+```json
+{
+  "permissions": {
+    "deny": [
+      "Read(~/.tgbot-mcp/**)",
+      "Edit(~/.tgbot-mcp/**)",
+      "Bash(*tgbot-mcp*)",
+      "PowerShell(*tgbot-mcp*)",
+      "Bash(agent-browser *--session*)",
+      "PowerShell(agent-browser *--session*)"
+    ]
+  }
+}
+```
+
+These rules stop ordinary access, not every trick a shell allows. For full separation, use a spare account that is only in your test chats, or run the server as another OS user.

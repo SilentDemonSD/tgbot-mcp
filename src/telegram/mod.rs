@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use tokio::sync::Notify;
 use vaegram::filters;
-use vaegram::types::{ButtonRef, ClickResult, Message, Text};
+use vaegram::raw::functions::auth::AcceptLoginToken;
+use vaegram::types::{ButtonRef, ClickResult, LinkPreviewOptions, Message, ReplyMarkup, Text};
 use vaegram::{Client, ClientBuilder};
 
 use crate::chats::AllowedChat;
@@ -22,6 +23,7 @@ use watcher::Updates;
 pub use watcher::{Observation, Watcher};
 
 const GENERAL_TOPIC: i32 = 1;
+const LOGIN_CODES_CHAT: i64 = 777_000;
 const PEER_LOOKUP_DIALOGS: usize = 200;
 const RESTART_DELAY: Duration = Duration::from_secs(5);
 const START_LIMIT: Duration = Duration::from_secs(30);
@@ -56,14 +58,19 @@ impl Telegram {
         Client::builder("account", config.api_id, config.api_hash.clone()).workdir(&config.data_dir).catch_up(false)
     }
 
-    pub async fn login(config: &Config) -> Result<String> {
-        tokio::fs::create_dir_all(&config.data_dir)
-            .await
-            .map_err(|error| Failure::new(error, "Check that data_dir can be created."))?;
-        let client = Self::builder(config).start().await?;
-        let name = client.get_me().await?.full_name();
-        client.close().await;
-        Ok(name)
+    pub async fn login(config: &Config) -> Result<Self> {
+        config.create_data_dir().await?;
+        Ok(Self::attach(Self::builder(config).start().await?))
+    }
+
+    pub async fn account(&self) -> Result<(i64, String)> {
+        let user = self.client.get_me().await?;
+        Ok((user.id, user.full_name()))
+    }
+
+    pub async fn approve_web_login(&self, token: Vec<u8>) -> Result<()> {
+        self.client.invoke(&AcceptLoginToken { token }).await?;
+        Ok(())
     }
 
     pub async fn connect(config: &Config) -> Result<Self> {
@@ -151,6 +158,12 @@ impl Telegram {
             Some(id) => id,
             None => {
                 let id = self.find_chat(&chat.id).await?;
+                if id == LOGIN_CODES_CHAT {
+                    return Err(Failure::new(
+                        "This chat receives Telegram login codes, so it can't be used",
+                        "Ask the user to remove it from the config.",
+                    ));
+                }
                 let mut chat_ids = self.chat_ids.lock().unwrap_or_else(PoisonError::into_inner);
                 if chat_ids.insert(chat.id.clone(), id).is_none() {
                     self.follow(id);
@@ -191,8 +204,19 @@ impl Telegram {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let messages = self.client.get_messages(place.chat_id, ids).await?.into_iter().flatten().collect();
+        let mut messages = Vec::with_capacity(ids.len());
+        for (id, found) in ids.iter().zip(self.client.get_messages(place.chat_id, ids).await?) {
+            messages.extend(match found {
+                Some(message) => Some(message),
+                None => self.service_message(place.chat_id, *id).await?,
+            });
+        }
         self.describe(place, messages).await
+    }
+
+    async fn service_message(&self, chat_id: i64, id: i32) -> Result<Option<Message>> {
+        let nearest = self.client.get_chat_history(chat_id).offset_id(id.saturating_add(1)).limit(1).await?;
+        Ok(nearest.into_iter().find(|message| message.id == id))
     }
 
     async fn describe(&self, place: Place, messages: Vec<Message>) -> Result<Vec<MessageView>> {
@@ -207,7 +231,10 @@ impl Telegram {
     }
 
     fn belongs(message: &Message, place: Place) -> bool {
-        place.topic.is_none() || Self::place_of(message).topic == place.topic || Some(message.id) == place.topic
+        message.chat.id == place.chat_id
+            && (place.topic.is_none()
+                || Self::place_of(message).topic == place.topic
+                || Some(message.id) == place.topic)
     }
 
     async fn message(&self, place: Place, message_id: i32) -> Result<Message> {
@@ -226,6 +253,9 @@ impl Telegram {
     }
 
     pub async fn send(&self, place: Place, outgoing: &Outgoing) -> Result<i32> {
+        if let Some(id) = outgoing.reply_to {
+            self.message(place, id).await?;
+        }
         let sent = self.deliver(place, outgoing).await.map_err(Failure::of_action)?;
         self.updates.remember(place, sent.id);
         Ok(sent.id)
@@ -234,9 +264,15 @@ impl Telegram {
     async fn deliver(&self, place: Place, outgoing: &Outgoing) -> vaegram::Result<Message> {
         let text = Text::new().plain(outgoing.text.clone().unwrap_or_default());
         let topic = place.topic.unwrap_or(GENERAL_TOPIC);
+        let mut no_preview = LinkPreviewOptions::default();
+        no_preview.is_disabled = true;
         Ok(match &outgoing.file {
             None => {
-                let request = self.client.send_message(place.chat_id, text).message_thread_id(topic);
+                let request = self
+                    .client
+                    .send_message(place.chat_id, text)
+                    .message_thread_id(topic)
+                    .link_preview_options(no_preview);
                 match outgoing.reply_to {
                     Some(id) => request.reply_to(id).await?,
                     None => request.await?,
@@ -278,6 +314,7 @@ impl Telegram {
                 format!("Buttons on it: {}.", view.button_names()),
             ));
         }
+        let asks_bot = matches!(message.reply_markup(), Some(ReplyMarkup::Inline(_)));
         let watcher = self.watch(place);
         let outcome = match message.click(button).await {
             Ok(ClickResult::Answer(answer)) => {
@@ -296,7 +333,7 @@ impl Telegram {
             Ok(_) => {
                 return Err(Failure::new("This button type is not supported yet", "Report it as a bug."));
             }
-            Err(error) if error.is("BOT_RESPONSE_TIMEOUT") || matches!(error, vaegram::Error::Timeout) => {
+            Err(error) if error.is("BOT_RESPONSE_TIMEOUT") || asks_bot && matches!(error, vaegram::Error::Timeout) => {
                 PressOutcome::NoAnswer
             }
             Err(vaegram::Error::InvalidArgument(reason)) => {
@@ -316,7 +353,7 @@ impl Telegram {
 mod tests {
     use super::*;
     use vaegram::Error;
-    use vaegram::test::{CallKind, TestBuilder, TestChat, TestMessage, TestUser};
+    use vaegram::test::{CallKind, Reply, TestBuilder, TestChat, TestMessage, TestUser};
 
     const FORUM: i64 = -1_001_234_567_890;
 
@@ -417,13 +454,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn topics_and_replies_reach_every_kind_of_message() {
+    async fn topics_reach_every_kind_of_message() {
         let (client, recorder) = Client::recording();
         let telegram = Telegram::attach(client);
         let place = followed(&telegram, FORUM, Some(12)).await;
         let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-        for (file, reply_to) in [(None, None), (None, Some(20)), (Some(file.clone()), None), (Some(file), Some(20))] {
-            telegram.send(place, &Outgoing { text: Some("hi".into()), file, reply_to }).await.unwrap();
+        for file in [None, Some(file)] {
+            telegram.send(place, &Outgoing { text: Some("hi".into()), file, reply_to: None }).await.unwrap();
         }
         let replies: Vec<_> = recorder
             .calls()
@@ -435,7 +472,68 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(replies, [Some(12), Some(20), Some(12), Some(20)]);
+        assert_eq!(replies, [Some(12), Some(12)]);
+    }
+
+    fn found(message_id: i32, user_id: i64) -> Reply {
+        let vector = |count: i32| [0x1cb5_c415_i32, count];
+        let mut body = Vec::new();
+        let mut put = |words: &[i32]| body.extend(words.iter().flat_map(|word| word.to_le_bytes()));
+        put(&[0x1d73_e7ea]);
+        put(&vector(1));
+        put(&[0xf901_a47e_u32 as i32, 0, 0, message_id, 0x5951_1722, user_id as i32, 0, 1, 0]);
+        (0..3).for_each(|_| put(&vector(0)));
+        Reply::Raw(body)
+    }
+
+    #[tokio::test]
+    async fn a_reply_must_point_into_the_same_chat() {
+        for (owner, allowed) in [(42, true), (99, false)] {
+            let (client, script) = TestBuilder::new().user(1000, false).scripted();
+            script.auto_reply(true).reply_next("messages.getMessages", found(20, owner));
+            let telegram = Telegram::attach(client);
+            let outgoing = Outgoing { text: Some("hi".into()), reply_to: Some(20), ..Outgoing::default() };
+            let sent = telegram.send(Place { chat_id: 42, topic: None }, &outgoing).await;
+            assert_eq!(sent.is_ok(), allowed, "{sent:?}");
+            assert_eq!(script.sent_texts(42).len(), usize::from(allowed));
+        }
+    }
+
+    #[tokio::test]
+    async fn messages_of_other_chats_are_never_shown() {
+        for (owner, shown) in [(42, 1), (99, 0)] {
+            let (client, script) = TestBuilder::new().user(1000, false).scripted();
+            script.auto_reply(true).reply_next("messages.getMessages", found(20, owner));
+            script.reply_next("messages.getHistory", found(20, owner));
+            let messages = Telegram::attach(client).messages(Place { chat_id: 42, topic: None }, &[20]).await.unwrap();
+            assert_eq!(messages.len(), shown);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_message_missing_from_the_lookup_is_found_in_the_history() {
+        let (client, script) = TestBuilder::new().user(1000, false).scripted();
+        script.auto_reply(true).reply_next("messages.getMessages", found(19, 42));
+        script.reply_next("messages.getHistory", found(20, 42));
+        let messages = Telegram::attach(client).messages(Place { chat_id: 42, topic: None }, &[20]).await.unwrap();
+        assert_eq!(messages.iter().map(|message| message.id).collect::<Vec<_>>(), [20]);
+    }
+
+    #[tokio::test]
+    async fn the_chat_with_login_codes_is_refused() {
+        let (client, recorder) = Client::recording();
+        recorder.know_user(TestUser::new(LOGIN_CODES_CHAT));
+        let chat = AllowedChat { alias: "codes".into(), id: ChatId::Number(LOGIN_CODES_CHAT), topic: None };
+        assert!(Telegram::attach(client).place(&chat).await.unwrap_err().problem.contains("login codes"));
+    }
+
+    #[tokio::test]
+    async fn the_web_login_is_approved_by_the_account() {
+        let (client, script) = TestBuilder::new().user(1000, false).scripted();
+        script.fail_next("auth.acceptLoginToken", Error::Timeout);
+        assert!(Telegram::attach(client).approve_web_login(vec![1, 2, 3]).await.is_err());
+        let calls: Vec<_> = script.calls().iter().map(|call| call.method).collect();
+        assert_eq!(calls, ["auth.acceptLoginToken"]);
     }
 
     #[tokio::test(start_paused = true)]

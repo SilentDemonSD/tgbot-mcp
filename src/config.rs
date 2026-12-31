@@ -21,6 +21,8 @@ pub struct Config {
     #[serde(default)]
     pub browser: BrowserConfig,
     pub chats: BTreeMap<String, ChatEntry>,
+    #[serde(skip)]
+    pub file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -51,9 +53,8 @@ pub enum ChatEntry {
 
 impl Default for BrowserConfig {
     fn default() -> Self {
-        let command = if cfg!(windows) { "agent-browser.cmd" } else { "agent-browser" };
         Self {
-            command: command.into(),
+            command: Self::installed_command(),
             visible: true,
             chrome: None,
             headless_shell: None,
@@ -61,6 +62,22 @@ impl Default for BrowserConfig {
             height: 860,
             dark: false,
         }
+    }
+}
+
+impl BrowserConfig {
+    fn installed_command() -> String {
+        if !cfg!(windows) {
+            return "agent-browser".into();
+        }
+        let machine = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
+        let program = format!("node_modules/agent-browser/bin/agent-browser-win32-{machine}.exe");
+        let folders = std::env::var_os("PATH").unwrap_or_default();
+        std::env::split_paths(&folders)
+            .filter(|folder| folder.is_absolute())
+            .map(|folder| folder.join(&program))
+            .find(|program| program.is_file())
+            .map_or("agent-browser.cmd".into(), |program| program.to_string_lossy().into_owned())
     }
 }
 
@@ -73,6 +90,12 @@ impl Config {
         700
     }
 
+    pub fn default_path() -> Result<PathBuf> {
+        let home = std::env::home_dir().filter(|home| home.is_absolute());
+        let home = home.ok_or_else(|| Failure::new("The home folder is unknown", "Pass `--config <path>`."))?;
+        Ok(home.join(".tgbot-mcp").join("tgbot-mcp.toml"))
+    }
+
     pub async fn load(path: &Path) -> Result<Self> {
         let text = tokio::fs::read_to_string(path).await.map_err(|error| {
             Failure::new(
@@ -80,7 +103,20 @@ impl Config {
                 "Copy tgbot-mcp.example.toml to tgbot-mcp.toml and fill it in.",
             )
         })?;
-        Self::parse(&text)
+        Ok(Self { file: Some(path.into()), ..Self::parse(&text)? })
+    }
+
+    pub async fn create_data_dir(&self) -> Result<()> {
+        let mut folder = tokio::fs::DirBuilder::new();
+        folder.recursive(true);
+        #[cfg(unix)]
+        folder.mode(0o700);
+        let created = folder.create(&self.data_dir).await;
+        created.map_err(|error| Failure::new(error, "Check that data_dir can be created."))
+    }
+
+    pub fn secrets(&self) -> Vec<PathBuf> {
+        self.file.iter().chain([&self.data_dir]).cloned().collect()
     }
 
     pub fn parse(text: &str) -> Result<Self> {

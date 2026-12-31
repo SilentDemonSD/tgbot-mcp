@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -35,6 +35,7 @@ pub struct Tester {
     telegram: Telegram,
     camera: Camera,
     upload_dirs: Vec<PathBuf>,
+    secrets: Vec<PathBuf>,
     reply_timeout: Duration,
     quiet: Duration,
     turns: Mutex<HashMap<(i64, Option<i32>), Turn>>,
@@ -51,6 +52,7 @@ impl Tester {
             telegram,
             camera: Camera::new(config),
             upload_dirs: config.upload_dirs.clone(),
+            secrets: config.secrets(),
             reply_timeout: config.reply_timeout(),
             quiet: config.quiet(),
             turns: Mutex::default(),
@@ -96,12 +98,12 @@ impl Tester {
             return Err(Failure::new("Nothing to send", "Set `text`, `file` or both."));
         }
         let chat = self.chats.resolve(alias, topic)?;
+        let place = self.telegram.place(&chat).await?;
+        let _turn = self.turn(place).await;
         let file = match &outgoing.file {
             Some(path) => Some(self.allowed_file(path).await?),
             None => None,
         };
-        let place = self.telegram.place(&chat).await?;
-        let _turn = self.turn(place).await;
         let watcher = self.telegram.watch(place);
         let sent = self.telegram.send(place, &Outgoing { file, ..outgoing }).await?;
         let seen = watcher.after(sent).settle(self.reply_timeout, self.quiet).await;
@@ -203,24 +205,47 @@ impl Tester {
     }
 
     async fn allowed_file(&self, path: &Path) -> Result<PathBuf> {
-        Self::check_file(path, &self.upload_dirs).await
+        Self::check_file(path, &self.upload_dirs, &self.secrets).await
     }
 
-    async fn check_file(path: &Path, folders: &[PathBuf]) -> Result<PathBuf> {
-        let real = tokio::fs::canonicalize(path)
-            .await
-            .map_err(|error| Failure::new(format!("Cannot open {}: {error}", path.display()), "Check the path."))?;
-        for folder in folders {
-            if let Ok(folder) = tokio::fs::canonicalize(folder).await
-                && real.starts_with(folder)
-            {
-                return Ok(real);
+    async fn check_file(path: &Path, folders: &[PathBuf], secrets: &[PathBuf]) -> Result<PathBuf> {
+        let refused = || {
+            Failure::new(
+                format!("{} is missing or outside the allowed upload folders", path.display()),
+                "Check the path, or ask the user to add its folder to upload_dirs.",
+            )
+        };
+        if !Self::is_local(path) {
+            return Err(refused());
+        }
+        let real = tokio::fs::canonicalize(path).await.map_err(|_| refused())?;
+        if Self::is_inside(&real, secrets).await {
+            return Err(Failure::new(
+                format!("{} holds the account login", path.display()),
+                "This file can never be uploaded.",
+            ));
+        }
+        if Self::is_inside(&real, folders).await {
+            return Ok(real);
+        }
+        Err(refused())
+    }
+
+    fn is_local(path: &Path) -> bool {
+        let on_disk = match path.components().next() {
+            Some(Component::Prefix(prefix)) => matches!(prefix.kind(), Prefix::Disk(_)),
+            _ => true,
+        };
+        on_disk && !(cfg!(windows) && path.to_string_lossy().contains('?'))
+    }
+
+    async fn is_inside(real: &Path, places: &[PathBuf]) -> bool {
+        for place in places {
+            if tokio::fs::canonicalize(place).await.is_ok_and(|place| real.starts_with(place)) {
+                return true;
             }
         }
-        Err(Failure::new(
-            format!("{} is outside the allowed upload folders", path.display()),
-            "Ask the user to add its folder to upload_dirs.",
-        ))
+        false
     }
 
     pub async fn close(&self) {
@@ -249,10 +274,35 @@ mod tests {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let (inside, outside) = (root.join("src/lib.rs"), root.join("Cargo.toml"));
         let folders = [root.join("src")];
-        assert!(Tester::check_file(&inside, &folders).await.is_ok());
-        assert!(Tester::check_file(&outside, &folders).await.is_err());
-        assert!(Tester::check_file(&root.join("src/../Cargo.toml"), &folders).await.is_err());
-        assert!(Tester::check_file(&inside, &[]).await.is_err());
+        assert!(Tester::check_file(&inside, &folders, &[]).await.is_ok());
+        assert!(Tester::check_file(&outside, &folders, &[]).await.is_err());
+        assert!(Tester::check_file(&root.join("src/../Cargo.toml"), &folders, &[]).await.is_err());
+        assert!(Tester::check_file(&inside, &[], &[]).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_login_is_never_uploaded_even_from_an_allowed_folder() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let secrets = [root.join("Cargo.toml"), root.join("src")];
+        for secret in ["Cargo.toml", "src/lib.rs", "docs/../src/lib.rs"] {
+            let failure =
+                Tester::check_file(&root.join(secret), std::slice::from_ref(&root), &secrets).await.unwrap_err();
+            assert!(failure.problem.contains("holds the account login"), "{failure}");
+        }
+        assert!(Tester::check_file(&root.join("LICENSE"), std::slice::from_ref(&root), &secrets).await.is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn network_and_device_paths_are_refused_before_they_are_opened() {
+        let paths =
+            [r"\\host\share\x", "//host/share/x", r"\\?\UNC\host\share\x", r"\??\UNC\host\share\x", r"\\.\pipe\x"];
+        for path in paths {
+            assert!(!Tester::is_local(Path::new(path)), "{path}");
+        }
+        for path in [r"C:\reports\x.png", "reports/x.png"] {
+            assert!(Tester::is_local(Path::new(path)), "{path}");
+        }
     }
 
     #[tokio::test(start_paused = true)]

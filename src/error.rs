@@ -40,8 +40,8 @@ impl From<vaegram::Error> for Failure {
     fn from(error: vaegram::Error) -> Self {
         let next_step = if let Some(wait) = error.flood_wait() {
             format!("Telegram is rate limiting this account. Wait {} seconds, then retry.", wait.as_secs())
-        } else if error.is("AUTH_KEY_UNREGISTERED") || error.is("SESSION_REVOKED") {
-            "The login is no longer valid. Ask the user to run `tgbot-mcp login`.".into()
+        } else if error.is_unauthorized() {
+            "The login is no longer valid. Ask the user to stop this MCP server, run `tgbot-mcp login`, then start it again.".into()
         } else if matches!(error, vaegram::Error::PeerNotFound(_)) {
             "Check the chat in tgbot-mcp.toml and that the test account has joined it.".into()
         } else {

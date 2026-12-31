@@ -48,7 +48,7 @@ You need Rust 1.88 or newer, Chrome, [`agent-browser`](https://github.com/vercel
 cargo install --locked --git https://github.com/SilentDemonSD/tgbot-mcp
 ```
 
-**2. Configure.** Save [`tgbot-mcp.example.toml`](tgbot-mcp.example.toml) as `tgbot-mcp.toml` and list the chats the agent may use:
+**2. Configure.** Save [`tgbot-mcp.example.toml`](tgbot-mcp.example.toml) as `.tgbot-mcp/tgbot-mcp.toml` in your home folder and list the chats the agent may use:
 
 ```toml
 [chats]
@@ -57,13 +57,14 @@ group = -1001111111111
 forum = { id = -1003333333333, topics = [12, 15] }
 ```
 
-**3. Log in and check**
+**3. Log in once and check**
 
 ```bash
 tgbot-mcp login
-tgbot-mcp login-web
 tgbot-mcp probe
 ```
+
+`login` asks for your phone number and code in the terminal. It then opens Telegram Web and approves its login code with that same account, so there is no second login. Both logins are saved and reused until you end them in Telegram.
 
 Telegram Web runs in a browser window you can watch. To hide it, set `visible = false` under `[browser]`.
 
@@ -72,7 +73,7 @@ Telegram Web runs in a browser window you can watch. To hide it, set `visible = 
 **4. Connect your agent.** For Claude Code:
 
 ```bash
-claude mcp add tgbot -- tgbot-mcp serve --config /full/path/tgbot-mcp.toml
+claude mcp add tgbot -- tgbot-mcp serve
 ```
 
 Then ask: *"Send /start to my bot, open every menu, and fix anything that looks wrong."*
@@ -81,11 +82,21 @@ Chat setup and permissions are in [docs/SETUP.md](docs/SETUP.md).
 
 ## Safety
 
-- **Only the chats you list.** The agent picks an alias and can't pass a chat ID.
-- **Only the folders you list.** Files elsewhere can't be uploaded.
-- **No bot token needed.** The bot runs as usual.
-- **Your login stays on your computer,** in `data_dir`. Anyone who has that folder has the account.
-- **Use a spare account.** Telegram can restrict accounts that are automated.
+The agent gets three tools and nothing else. Every limit below is enforced in code, not by asking the agent to behave.
+
+| The agent can't | Why |
+|:--|:--|
+| Open a chat you didn't list | It picks an alias. There is no input for a chat ID or username |
+| Read another chat or topic by guessing message IDs | Every message is checked against the allowed chat and topic before it is returned |
+| Post into another topic by replying to a message there | The replied-to message must be in the allowed chat and topic |
+| Read your Telegram login codes | Telegram's service chat is refused, even if you list it |
+| Upload your login or config | `data_dir` and the config file are refused, even inside an allowed folder |
+| Upload other files | Only files inside `upload_dirs`. The default is none |
+| Send the browser to another site | The browser can only reach `web.telegram.org` |
+
+The project folder an agent works in can't supply the config or change the browser's settings. Pictures are deleted from disk once read.
+
+**What this can't stop.** An agent that can also run commands as you can read any file you can, including the saved login. Block that in your agent's own settings, and see [Protect the login](docs/SETUP.md#protect-the-login). Use a **spare account**: it keeps your own chats out of reach, and Telegram can restrict automated accounts.
 
 ## Status
 
@@ -94,7 +105,9 @@ Early preview. What has and hasn't been checked:
 | | |
 |:--|:--|
 | MCP over stdio, chat allowlist, topic filtering, button and rich message mapping | Covered by automated tests |
-| Telegram Web in a visible or hidden browser, including spotting a missing login | Tested on Windows against the real site |
+| Refusing other chats, other topics, foreign replies and private files | Covered by automated tests |
+| Telegram Web in a visible or hidden browser, reading its login code, blocking other sites | Tested on Windows against the real site |
+| Approving the web login with a real account | **Not tested yet** |
 | Screenshots and button presses in real, logged-in chats | **Not tested yet** |
 | Mini Apps, channel comments, several accounts | Not built yet |
 
@@ -120,6 +133,6 @@ The second command also opens Telegram Web in a visible and then a hidden browse
 - [Tools](docs/TOOLS.md)
 - [Architecture](docs/ARCHITECTURE.md)
 
-Built with [vaegram](https://github.com/rjriajul/vaegram), [rmcp](https://github.com/modelcontextprotocol/rust-sdk) and [agent-browser](https://github.com/vercel-labs/agent-browser). Not affiliated with Telegram.
+Built with [vaegram](https://github.com/rjriajul/vaegram), [rmcp](https://github.com/modelcontextprotocol/rust-sdk), [rqrr](https://github.com/WanzenBug/rqrr) and [agent-browser](https://github.com/vercel-labs/agent-browser). Not affiliated with Telegram.
 
 Licensed under [Apache-2.0](LICENSE).

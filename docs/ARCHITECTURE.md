@@ -27,7 +27,7 @@ tester            look, send, press
 
 | Module | Owns | Must not know about |
 |---|---|---|
-| `main` | Commands: `serve`, `login`, `login-web`, `probe` | Telegram or browser details |
+| `main` | Commands: `serve`, `login`, `probe` | Telegram or browser details |
 | `config` | Reading and checking `tgbot-mcp.toml` | Everything else |
 | `error` | One error type; each error tells the agent what to do next | Everything else |
 | `chats` | The allowlist: turning an alias into a chat ID and topic | MCP, browser |
@@ -43,7 +43,8 @@ tester            look, send, press
 2. `vaegram` types stop at `telegram`. The rest of the code uses `screen` types.
 3. `agent-browser` commands stop at `browser`. Replacing it with direct Chrome control changes that module only.
 4. Every chat passes through `chats`. No tool accepts a raw chat ID.
-5. Stdout belongs to MCP. Diagnostics go to stderr.
+5. Every message passes through `Telegram::belongs`, which compares its chat and topic with the allowed ones.
+6. Stdout belongs to MCP. Diagnostics go to stderr.
 
 ## Flow of one press
 
@@ -80,7 +81,7 @@ One lock guards the browser because it has one page. Actions in the same chat an
 
 ## Browser window
 
-The window is visible unless `visible = false` is set under `[browser]`. `login-web` always shows it. The picture size is the same either way.
+The window is visible unless `visible = false` is set under `[browser]`. `login` always shows it. The picture size is the same either way.
 
 | Event | What happens |
 |---|---|
@@ -111,23 +112,41 @@ The lean settings turn off graphics acceleration, extensions and background serv
 
 `chrome-headless-shell` 159 was compared with Chrome on the live Telegram Web page. Text, code, emoji and other scripts looked the same, with lines up to about 2 pixels higher or lower.
 
-It shares the browser profile with the visible Chrome that `login-web` opens, so both must have the same version. With version 159 for both, saved data survived every switch. Going from version 151 back to Chrome 148 lost some of it. That is why `headless_shell` is refused without `chrome`.
+It shares the browser profile with the visible Chrome that `login` opens, so both must have the same version. With version 159 for both, saved data survived every switch. Going from version 151 back to Chrome 148 lost some of it. That is why `headless_shell` is refused without `chrome`.
 
-## Sessions and security
+## Login
 
-- The `vaegram` session file and the browser profile each give **full access to the account**. Both live in `data_dir`, outside the repository. Use a spare account.
-- `agent-browser` runs in its own session named `tgbot-mcp`, separate from the shared browser other agents use.
-- `api_id` and `api_hash` live in `tgbot-mcp.toml`, which git ignores.
-- The bot token is never needed.
-- Message text comes from other people. The server labels it as untrusted so agents treat it as data.
-- Files can be sent only from the folders listed in `upload_dirs`.
+`login` logs in over MTProto, then opens Telegram Web. Telegram Web shows a QR code holding a one-time token. `browser` reads the code from the page, and `telegram` approves the token with `auth.acceptLoginToken`, which is what the phone app does after a scan. `main` connects the two, so they still don't import each other. The token stays in memory. After one approval no further code is accepted.
+
+## Security
+
+| Threat | Protection |
+|---|---|
+| Hostile text in a message tells the agent to open another chat | Tools take aliases only. IDs and usernames are not inputs |
+| Guessed message IDs. In private chats they are numbered per account, not per chat | `vaegram` drops messages from other chats, and `belongs` checks again |
+| A reply that lands in another topic | `reply_to` is looked up and checked before sending |
+| Reading login codes to take over the account | Chat `777000` is refused after the name is resolved |
+| Uploading the session or `api_hash` | `data_dir` and the config file are refused before `upload_dirs` is checked, after links are resolved |
+| A link or page sends data elsewhere | Chrome resolves only `web.telegram.org` and its subdomains. Raw IP addresses fail too |
+| A hostile repository supplies a config or browser options | The config is read from the home folder or `--config`, never the current folder. `agent-browser` runs in `data_dir`, and `AGENT_BROWSER_*` variables are removed |
+| A network path in `file` makes Windows send its login to another computer | Network and device paths are refused before they are opened |
+| `agent-browser` opens a local port that shows and controls the page | It is closed before Telegram Web opens. If that fails, nothing is opened |
+| A link in sent text shows a preview of another chat's post | Link previews are off for sent text |
+| Buttons that share a phone number, location or contacts | Never pressed. Links and web apps are returned as text, not opened |
+| Other users on the computer | On Linux and macOS a new `data_dir` is readable only by its owner |
+
+The session file and browser profile in `data_dir` each give **full access to the account**. Telegram has no login limited to certain chats, so the limits are enforced here. A program running as the same OS user can bypass them. Chrome's own debugging port, which `agent-browser` needs, also stays open to local programs while the browser runs. On a computer shared with people you don't trust, don't run this.
+
+A file is checked just before it is uploaded, but a program that can write to an `upload_dirs` folder could still swap it at that moment. List only folders you trust. [Setup](SETUP.md#protect-the-login) shows how to block an agent from doing so.
+
+Message text comes from other people. The server labels it as untrusted so agents treat it as data.
 
 ## Known limits
 
 - Telegram Web is not the phone app. Small visual differences are possible.
 - One server process per account, because a session file allows one client.
 - Reply keyboards sit below the chat, so they appear only in a whole-chat picture.
-- Telegram Web can change its page and break the selectors. They are kept in one file.
+- Telegram Web can change its page and break the selectors. They are all in `src/browser`.
 
 ## Not included yet
 

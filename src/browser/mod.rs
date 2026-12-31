@@ -1,4 +1,5 @@
 mod command;
+mod login_code;
 mod route;
 
 use std::path::PathBuf;
@@ -7,14 +8,20 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use tokio::sync::Mutex;
+use tokio::time::{sleep, timeout};
 
 use crate::config::Config;
 use crate::error::{Failure, Result};
 use command::AgentBrowser;
+use login_code::LoginCode;
 pub use route::{Route, Shot};
 
 const LOGIN_WAIT: Duration = Duration::from_secs(300);
+const LOGIN_CHECK: Duration = Duration::from_secs(1);
+const ACCOUNT_FILE: &str = "tgbot-mcp-account";
+const APPROVE_ATTEMPTS: usize = 3;
 const HOME: &str = "https://web.telegram.org/k/";
+const ON_TELEGRAM_WEB: &str = "location.origin === 'https://web.telegram.org'";
 const LOGGED_IN: &str = "!!document.querySelector('#page-chats') && document.body.innerText.trim().length > 0 && !document.body.classList.contains('has-auth-pages')";
 const ON_LOGIN_PAGE: &str = "document.body.classList.contains('has-auth-pages')";
 
@@ -31,6 +38,7 @@ impl Picture {
 
 pub struct Camera {
     browser: AgentBrowser,
+    profile: PathBuf,
     picture_path: PathBuf,
     setup: [Vec<String>; 2],
     page: Mutex<()>,
@@ -43,6 +51,7 @@ impl Camera {
         let scheme = if config.browser.dark { "dark" } else { "light" };
         Self {
             browser: AgentBrowser::new(&config.browser, config.data_dir.join("browser")),
+            profile: config.data_dir.join("browser"),
             picture_path: config.data_dir.join("picture.png"),
             setup: [
                 words(&["set", "viewport", &width, &height, "2"]),
@@ -64,13 +73,10 @@ impl Camera {
             words(&["wait", "--fn", &ready, "--timeout", "15000"]),
             words(&["eval", ON_LOGIN_PAGE]),
         ]);
-        commands.push(match &selector {
-            Some(selector) => words(&["screenshot", selector, &path]),
-            None => words(&["screenshot", &path]),
-        });
+        commands.push(words(&["screenshot", &selector, &path]));
         let steps = self.browser.batch(&commands).await?;
         if steps.get(4).is_some_and(|step| step.is_true()) {
-            return Err(Failure::new("Telegram Web is not logged in", "Ask the user to run `tgbot-mcp login-web`."));
+            return Err(Failure::new("Telegram Web is not logged in", "Ask the user to run `tgbot-mcp login`."));
         }
         if let Some(failed) = steps.iter().find(|step| !step.success) {
             return Err(Failure::new(
@@ -84,15 +90,64 @@ impl Camera {
         let bytes = tokio::fs::read(&self.picture_path)
             .await
             .map_err(|error| Failure::new(format!("Cannot read the picture: {error}"), "Retry once."))?;
+        let _ = tokio::fs::remove_file(&self.picture_path).await;
         Ok(Picture { png_base64: STANDARD.encode(bytes) })
     }
 
-    pub async fn login(&self) -> Result<()> {
+    pub async fn login(&self, account: i64, approve: impl AsyncFn(Vec<u8>) -> Result<()>) -> Result<()> {
         let _page = self.page.lock().await;
         self.browser.close().await?;
-        let result = self.browser.wait_in_window(HOME, LOGGED_IN, LOGIN_WAIT).await;
+        self.forget_other_account(account).await?;
+        let result = timeout(LOGIN_WAIT, self.log_in(approve))
+            .await
+            .unwrap_or_else(|_| Err(Failure::new("The web login was not finished", "Run `tgbot-mcp login` again.")));
         self.browser.close().await?;
-        result
+        result?;
+        tokio::fs::write(self.profile.join(ACCOUNT_FILE), account.to_string())
+            .await
+            .map_err(|error| Failure::new(error, "Check that data_dir is writable."))
+    }
+
+    async fn forget_other_account(&self, account: i64) -> Result<()> {
+        let known = tokio::fs::read_to_string(self.profile.join(ACCOUNT_FILE)).await.unwrap_or_default();
+        if known == account.to_string() || !self.profile.exists() {
+            return Ok(());
+        }
+        tokio::fs::remove_dir_all(&self.profile).await.map_err(|error| {
+            Failure::new(
+                format!("The old Telegram Web login could not be removed: {error}"),
+                format!("Close its window, delete {}, then retry.", self.profile.display()),
+            )
+        })
+    }
+
+    async fn log_in(&self, approve: impl AsyncFn(Vec<u8>) -> Result<()>) -> Result<()> {
+        self.browser.batch_in_window(&[vec!["open".into(), HOME.into()]]).await?;
+        let checks = [ON_TELEGRAM_WEB, LOGGED_IN, LoginCode::READ].map(|check| vec!["eval".into(), check.into()]);
+        let mut attempts = APPROVE_ATTEMPTS;
+        loop {
+            let steps = self.browser.batch_in_window(&checks).await?;
+            let [on_page, logged_in, code] = steps.as_slice() else {
+                return Err(Failure::new("The login window stopped answering", "Run `tgbot-mcp login` again."));
+            };
+            if !on_page.is_true() {
+                return Err(Failure::new("The login window was closed", "Run `tgbot-mcp login` again."));
+            }
+            if logged_in.is_true() {
+                return Ok(());
+            }
+            if attempts > 0
+                && let Some(token) = LoginCode::decode(code.text()).and_then(|code| code.token())
+            {
+                attempts -= 1;
+                match approve(token).await {
+                    Ok(()) => attempts = 0,
+                    Err(failure) if attempts == 0 => eprintln!("{failure}"),
+                    Err(_) => {}
+                }
+            }
+            sleep(LOGIN_CHECK).await;
+        }
     }
 
     pub async fn close(&self) {

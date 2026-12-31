@@ -13,6 +13,7 @@ categories = ["command-line-utilities", "development-tools::testing"]
 [dependencies]
 base64 = "0.23.1"
 rmcp = { version = "3.17.1", default-features = false, features = ["server", "transport-io", "macros"] }
+rqrr = { version = "0.11.0", default-features = false }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.158"
 tokio = { version = "1.55.1", features = ["macros", "rt", "process", "sync", "time", "fs", "io-util"] }
@@ -21,6 +22,7 @@ vaegram = "0.5.0"
 
 [dev-dependencies]
 tokio = { version = "1.55.1", features = ["test-util"] }
+vaegram = { version = "0.5.0", features = ["unstable-raw"] }
 
 [profile.release]
 lto = true

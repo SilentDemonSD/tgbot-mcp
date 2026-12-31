@@ -1,3 +1,4 @@
+const OPEN_CHAT: &str = "#column-center";
 const CHANNEL_PREFIX: i64 = 1_000_000_000_000;
 const CHANNEL_MESSAGE_OFFSET: i64 = 0x1_0000_0000;
 
@@ -36,8 +37,11 @@ impl Route {
         format!(".bubble[data-mid=\"{}\"][data-peer-id=\"{}\"]", self.web_message_id(), self.web_chat_id())
     }
 
-    pub fn selector(&self, shot: Shot) -> Option<String> {
-        (shot == Shot::Message).then(|| self.bubble())
+    pub fn selector(&self, shot: Shot) -> String {
+        match shot {
+            Shot::Message => self.bubble(),
+            Shot::Chat => OPEN_CHAT.into(),
+        }
     }
 
     pub fn ready(&self) -> String {
