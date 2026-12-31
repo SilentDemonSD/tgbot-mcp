@@ -40,7 +40,7 @@ Designed for private chats, groups, channels and forum topics. Every input and o
 
 ## Quick start
 
-You need Rust 1.88 or newer, Chrome, [`agent-browser`](https://github.com/vercel-labs/agent-browser), a **spare** Telegram account, and an `api_id` and `api_hash` from [my.telegram.org](https://my.telegram.org).
+You need Rust 1.88 or newer, Chrome or [another browser](docs/SETUP.md#browser), [`agent-browser`](https://github.com/vercel-labs/agent-browser), a **spare** Telegram account, and an `api_id` and `api_hash` from [my.telegram.org](https://my.telegram.org).
 
 **1. Install**
 

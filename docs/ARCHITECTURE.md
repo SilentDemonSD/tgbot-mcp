@@ -104,15 +104,34 @@ Memory used by all browser processes on the Telegram Web login page, measured on
 |---|---|---|
 | Chrome, normal settings | About 370 MB | No |
 | Chrome, lean settings | About 212 MB | **Yes** |
-| `chrome-headless-shell` | About 145 MB | Optional, for the hidden mode. It can't show a window |
+| Moli 1.1.38 | About 100 MB | Optional. It has no window |
+| `chrome-headless-shell` | About 145 MB | Optional. It has no window |
 | Firefox through `agent-browser` | Not measured | No. It can't keep a saved login |
 | Lightpanda | Not measured | No. It can't draw a real page |
+| Opera 142 | Not measured | Optional |
+| Servo 0.9.0 | Not useful | No. Telegram Web says it is not supported |
+| Obscura | Not useful | No. Telegram Web stays blank |
 
 The lean settings turn off graphics acceleration, extensions and background services. On a test page, 0.004% of the pixels changed visibly and the capture time stayed the same.
 
 `chrome-headless-shell` 159 was compared with Chrome on the live Telegram Web page. Text, code, emoji and other scripts looked the same, with lines up to about 2 pixels higher or lower.
 
-It shares the browser profile with the visible Chrome that `login` opens, so both must have the same version. With version 159 for both, saved data survived every switch. Going from version 151 back to Chrome 148 lost some of it. That is why `headless_shell` is refused without `chrome`.
+## Choice of browser
+
+`browser.program` can be any Chromium browser, `chrome-headless-shell` or Moli. `BrowserConfig::engine` recognizes the type by file name. Each program name has its own profile, because a profile opened by an older version can lose data. When another account logs in, the logins of the old account are removed from every profile.
+
+In some browsers, such as Opera and Moli, `agent-browser` loses the reply when it sets the page size, although the size is applied. When that happens, the size is sent alone from then on, and the next step checks that it was applied.
+
+### Moli
+
+Moli is a browser written in Rust. On the live Telegram Web page, a test message with Telegram's own styles had the same position and size as in `chrome-headless-shell`. Button text sat about 1 pixel higher and Japanese text looked thinner.
+
+`agent-browser` can't start Moli, so `browser::moli` does. It picks a free port, stops Moli after 10 minutes without use, and replaces a process left over from a crash. Two of its habits need care:
+
+- About one page load in 45 stalled. A load may take 12 seconds and is tried once more.
+- It saves `localStorage`, where Telegram Web keeps its login, only every few seconds. It is never stopped within 5 seconds of its last use.
+
+Moli has no list of allowed sites. Everything except `web.telegram.org` and its subdomains is sent to a proxy address where nothing listens, so it fails.
 
 ## Login
 
@@ -127,7 +146,7 @@ It shares the browser profile with the visible Chrome that `login` opens, so bot
 | A reply that lands in another topic | `reply_to` is looked up and checked before sending |
 | Reading login codes to take over the account | Chat `777000` is refused after the name is resolved |
 | Uploading the session or `api_hash` | `data_dir` and the config file are refused before `upload_dirs` is checked, after links are resolved |
-| A link or page sends data elsewhere | Chrome resolves only `web.telegram.org` and its subdomains. Raw IP addresses fail too |
+| A link or page sends data elsewhere | The browser reaches only `web.telegram.org` and its subdomains. Raw IP addresses fail too |
 | A hostile repository supplies a config or browser options | The config is read from the home folder or `--config`, never the current folder. `agent-browser` runs in `data_dir`, and `AGENT_BROWSER_*` variables are removed |
 | A network path in `file` makes Windows send its login to another computer | Network and device paths are refused before they are opened |
 | `agent-browser` opens a local port that shows and controls the page | It is closed before Telegram Web opens. If that fails, nothing is opened |
@@ -135,7 +154,7 @@ It shares the browser profile with the visible Chrome that `login` opens, so bot
 | Buttons that share a phone number, location or contacts | Never pressed. Links and web apps are returned as text, not opened |
 | Other users on the computer | On Linux and macOS a new `data_dir` is readable only by its owner |
 
-The session file and browser profile in `data_dir` each give **full access to the account**. Telegram has no login limited to certain chats, so the limits are enforced here. A program running as the same OS user can bypass them. Chrome's own debugging port, which `agent-browser` needs, also stays open to local programs while the browser runs. On a computer shared with people you don't trust, don't run this.
+The session file and browser profile in `data_dir` each give **full access to the account**. Telegram has no login limited to certain chats, so the limits are enforced here. A program running as the same OS user can bypass them. The browser's own debugging port, which `agent-browser` needs, also stays open to local programs while the browser runs. On a computer shared with people you don't trust, don't run this.
 
 A file is checked just before it is uploaded, but a program that can write to an `upload_dirs` folder could still swap it at that moment. List only folders you trust. [Setup](SETUP.md#protect-the-login) shows how to block an agent from doing so.
 

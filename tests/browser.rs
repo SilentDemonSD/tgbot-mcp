@@ -3,7 +3,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use tgbot_mcp::browser::{Camera, Route, Shot};
-use tgbot_mcp::config::Config;
+use tgbot_mcp::config::{Config, Engine};
 
 const ROUTE: Route = Route { chat_id: 42, topic: None, message_id: 1 };
 
@@ -77,48 +77,92 @@ async fn a_stuck_window_is_relaunched_only_once() {
 }
 
 #[tokio::test]
-async fn each_mode_starts_its_own_program() {
-    for (visible, program) in [(true, "my-chrome"), (false, "my-shell")] {
+async fn the_chosen_program_is_started_in_both_modes() {
+    let program = std::env::temp_dir().join("my-chrome");
+    for visible in [true, false] {
         let workspace = Workspace::new(&format!("program-{visible}"));
         let command = workspace.minimized_browser(false);
         let camera = Camera::new(&workspace.config(&format!(
-            "command = '{}'\nvisible = {visible}\nchrome = 'my-chrome'\nheadless_shell = 'my-shell'",
-            command.display()
+            "command = '{}'\nvisible = {visible}\nprogram = '{}'",
+            command.display(),
+            program.display()
         )));
         camera.capture(&ROUTE, Shot::Chat).await.unwrap_err();
         let calls = std::fs::read_to_string(workspace.folder.join("calls")).unwrap();
-        assert!(calls.lines().all(|call| call.contains(&format!("--executable-path {program}"))), "{calls}");
+        let expected = [format!("--headed {visible}"), format!("--executable-path {}", program.display())];
+        assert!(calls.lines().all(|call| expected.iter().all(|part| call.contains(part))), "{calls}");
     }
 }
 
 #[tokio::test]
-#[ignore = "opens Telegram Web in a real browser"]
-async fn a_logged_out_browser_is_reported_in_both_modes() {
-    let workspace = Workspace::new("browser");
-    let programs = std::env::var("TGBOT_MCP_TEST_BROWSER").unwrap_or_default();
-    for visible in [true, false] {
-        let config = workspace.config(&format!("visible = {visible}\n{programs}"));
-        let camera = Camera::new(&config);
-        let failure = camera.capture(&ROUTE, Shot::Message).await.unwrap_err();
-        let agent = Command::new(&config.browser.command)
-            .args(["--session", "tgbot-mcp", "--headed", &visible.to_string(), "eval", "navigator.userAgent"])
-            .output()
-            .unwrap();
-        let agent = String::from_utf8_lossy(&agent.stdout).into_owned();
-        if !visible {
+#[ignore = "opens Telegram Web in every browser of TGBOT_MCP_TEST_PROGRAMS"]
+async fn every_browser_reports_a_missing_login() {
+    for (number, program) in programs().iter().enumerate() {
+        for hidden in ["", "visible = false\n"] {
+            let workspace = Workspace::new(&format!("logged-out-{number}-{}", hidden.len()));
+            let config = workspace.config(&format!("{hidden}{program}"));
+            let camera = Camera::new(&config);
+            let failure = camera.capture(&ROUTE, Shot::Message).await.unwrap_err();
+            let agent = in_browser(&config, &["eval", "navigator.userAgent"]);
             camera.close().await;
+            assert!(failure.next_step.contains("tgbot-mcp login"), "{program}: {failure}");
+            assert!(!config.browser.is_visible() || !agent.contains("Headless"), "{program}: {agent}");
         }
-        assert!(failure.next_step.contains("tgbot-mcp login"), "{failure}");
-        assert_eq!(agent.contains("Headless"), !visible, "{agent}");
     }
 }
 
 #[tokio::test]
-#[ignore = "opens Telegram Web in a real browser"]
-async fn the_login_code_is_read_and_other_sites_are_blocked() {
-    let workspace = Workspace::new("login");
-    let programs = std::env::var("TGBOT_MCP_TEST_BROWSER").unwrap_or_default();
-    let config = workspace.config(&programs);
+#[ignore = "opens Telegram Web in every browser of TGBOT_MCP_TEST_PROGRAMS"]
+async fn every_browser_shows_a_login_code_and_blocks_other_sites() {
+    for (number, program) in programs().iter().enumerate() {
+        check_login(&format!("login-{number}"), program).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Moli in TGBOT_MCP_TEST_PROGRAMS"]
+async fn moli_replaces_a_leftover_process_and_stops_cleanly() {
+    let workspace = Workspace::new("moli-leftover");
+    let mut configs = programs().into_iter().map(|program| workspace.config(&program));
+    let config = configs.find(|config| config.browser.engine() == Engine::Moli).unwrap();
+    let process_file = workspace.folder.join("browser-moli.pid");
+    let mut leftover = Command::new(config.browser.program.as_ref().unwrap())
+        .args(["serve", "--port", "0", "--profile-dir"])
+        .arg(workspace.folder.join("browser-moli"))
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::fs::write(&process_file, leftover.id().to_string()).unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let camera = Camera::new(&config);
+    let failure = camera.capture(&ROUTE, Shot::Message).await.unwrap_err();
+    let replaced = leftover.try_wait().unwrap().is_some();
+    let _ = leftover.kill();
+    camera.close().await;
+    assert!(failure.next_step.contains("tgbot-mcp login"), "{failure}");
+    assert!(replaced && !process_file.exists());
+}
+
+fn programs() -> Vec<String> {
+    let paths = std::env::var_os("TGBOT_MCP_TEST_PROGRAMS").unwrap_or_default();
+    let chosen = std::env::split_paths(&paths).filter(|path| !path.as_os_str().is_empty());
+    std::iter::once(String::new()).chain(chosen.map(|path| format!("program = '{}'", path.display()))).collect()
+}
+
+fn in_browser(config: &Config, command: &[&str]) -> String {
+    let session = if config.browser.engine() == Engine::Moli { "tgbot-mcp-moli" } else { "tgbot-mcp" };
+    let headed = config.browser.has_window().to_string();
+    let output = Command::new(&config.browser.command)
+        .args(["--session", session, "--headed", &headed])
+        .args(command)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+async fn check_login(name: &str, program: &str) {
+    let workspace = Workspace::new(name);
+    let config = workspace.config(program);
     let camera = Camera::new(&config);
     let (sender, mut tokens) = tokio::sync::mpsc::unbounded_channel();
     let login = camera.login(1, async |token| {
@@ -126,22 +170,14 @@ async fn the_login_code_is_read_and_other_sites_are_blocked() {
         Ok(())
     });
     let token = tokio::select! {
-        token = tokio::time::timeout(Duration::from_secs(40), tokens.recv()) => token.unwrap().unwrap(),
-        result = login => panic!("{result:?}"),
+        token = tokio::time::timeout(Duration::from_secs(40), tokens.recv()) => token.unwrap_or_else(|_| panic!("no login code: {program}")).unwrap(),
+        result = login => panic!("{program}: {result:?}"),
     };
     let check = "(async () => { const reach = url => fetch(url, { mode: 'no-cors' }).then(() => 'open', () => 'blocked'); return [await reach('https://example.com/'), await reach('https://1.1.1.1/'), await reach('https://web.telegram.org/k/')].join(); })()";
-    let reached = Command::new(&config.browser.command)
-        .args(["--session", "tgbot-mcp", "--headed", "true", "eval", check])
-        .output()
-        .unwrap();
-    let port = Command::new(&config.browser.command)
-        .args(["--session", "tgbot-mcp", "--headed", "true", "stream", "status", "--json"])
-        .output()
-        .unwrap();
+    let reached = in_browser(&config, &["eval", check]);
+    let port = in_browser(&config, &["stream", "status", "--json"]);
     camera.close().await;
-    let port = String::from_utf8_lossy(&port.stdout).into_owned();
-    assert!(port.contains("\"enabled\":false"), "{port}");
+    assert!(port.contains("\"enabled\":false"), "{program}: {port}");
     assert!(token.len() >= 32, "{}", token.len());
-    let reached = String::from_utf8_lossy(&reached.stdout).into_owned();
-    assert!(reached.contains("blocked,blocked,open"), "{reached}");
+    assert!(reached.contains("blocked,blocked,open"), "{program}: {reached}");
 }

@@ -22,31 +22,36 @@ Chats, set up with the spare account:
 | Channel | Make the bot an admin so it can post |
 | Forum | Turn on topics in a group, then add the bot |
 
-### Browser window
+### Browser
 
-The browser is visible, so you can watch what the agent sees. It closes after an hour without use. A hidden one closes after 10 minutes. To hide it:
+You don't have to set anything. The installed Chrome is used in a visible window, so you can watch what the agent sees.
 
-```toml
-[browser]
-visible = false
-```
-
-Restart the MCP server after changing this. `login` always shows a window.
-
-You can cover the window, move it or close it. If you close or minimize it, the next picture opens it again. Opening the window can take keyboard focus. Later pictures do not.
-
-#### Least memory
-
-A hidden browser can use about 145 MB instead of about 210 MB with Google's `chrome-headless-shell`. Download `chrome` and `chrome-headless-shell` **of the same version** from [Chrome for Testing](https://googlechromelabs.github.io/chrome-for-testing/), unpack both, and set:
+To use another browser, give its full path:
 
 ```toml
 [browser]
-visible = false
-chrome = "D:/browsers/chrome-win64/chrome.exe"
-headless_shell = "D:/browsers/chrome-headless-shell-win64/chrome-headless-shell.exe"
+program = "C:/Users/you/AppData/Local/Programs/Opera/opera.exe"
 ```
 
-`login` then uses that `chrome`. Update both together. If you change these settings after logging in, you may need to run `login` again. These copies do not update themselves, so replace them now and then for security fixes.
+| Browser | Window | Memory on the login page |
+|---|---|---|
+| Chrome, Chromium, Edge, Brave, Opera and other Chromium browsers | Yes | About 210 to 300 MB |
+| [`chrome-headless-shell`](https://googlechromelabs.github.io/chrome-for-testing/) | No | About 145 MB |
+| [Moli](https://github.com/lexmount/moli) 1.1.38 or newer, written in Rust | No | About 100 MB |
+
+Chrome, Chrome for Testing, Opera, `chrome-headless-shell` and Moli are tested. Edge and Brave should work the same way but are not tested. Firefox is refused because it can't keep the login.
+
+- It never touches your own browser data. Each browser gets a separate profile in `data_dir`.
+- After changing `program`, run `tgbot-mcp login` once. If the account is already logged in, you type nothing. Changing back needs no new login.
+- An account with a two-step password needs a browser with a window for `login`, so you can type it.
+- To hide the window, set `visible = false`. `login` still shows it.
+- Restart the MCP server after a change.
+- The type is recognized by the file name, so don't rename `moli` or `chrome-headless-shell`.
+- Browsers you unpack yourself don't always update themselves. Replace them now and then for security fixes.
+
+You can cover the window, move it or close it. If you close or minimize it, the next picture opens it again. Opening the window can take keyboard focus. Later pictures do not. A visible browser closes after an hour without use, a hidden one after 10 minutes.
+
+Moli is young and has not been tested with a logged-in account yet. If a picture looks wrong, use another browser.
 
 ## 2. Log in
 

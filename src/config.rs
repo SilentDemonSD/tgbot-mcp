@@ -29,12 +29,18 @@ pub struct Config {
 #[serde(default, deny_unknown_fields)]
 pub struct BrowserConfig {
     pub command: String,
-    pub visible: bool,
-    pub chrome: Option<PathBuf>,
-    pub headless_shell: Option<PathBuf>,
+    pub visible: Option<bool>,
+    pub program: Option<PathBuf>,
     pub width: u32,
     pub height: u32,
     pub dark: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Engine {
+    Chromium,
+    HeadlessChromium,
+    Moli,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
@@ -53,19 +59,51 @@ pub enum ChatEntry {
 
 impl Default for BrowserConfig {
     fn default() -> Self {
-        Self {
-            command: Self::installed_command(),
-            visible: true,
-            chrome: None,
-            headless_shell: None,
-            width: 420,
-            height: 860,
-            dark: false,
-        }
+        Self { command: Self::installed_command(), visible: None, program: None, width: 420, height: 860, dark: false }
     }
 }
 
 impl BrowserConfig {
+    fn program_name(&self) -> Option<String> {
+        Some(self.program.as_ref()?.file_stem()?.to_string_lossy().to_lowercase())
+    }
+
+    pub fn engine(&self) -> Engine {
+        match self.program_name() {
+            Some(name) if name.starts_with("moli") => Engine::Moli,
+            Some(name) if name.contains("headless") => Engine::HeadlessChromium,
+            _ => Engine::Chromium,
+        }
+    }
+
+    pub fn has_window(&self) -> bool {
+        self.engine() == Engine::Chromium
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.visible.unwrap_or(self.has_window())
+    }
+
+    pub fn profile_name(&self) -> String {
+        self.program_name().map_or("browser".into(), |name| format!("browser-{name}"))
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.program.as_ref().is_some_and(|program| !program.is_absolute()) {
+            return Err(Failure::new("browser.program is not an absolute path", "Use the full path of the browser."));
+        }
+        if self.program_name().is_some_and(|name| name.contains("firefox")) {
+            return Err(Failure::new(
+                "Firefox can't keep the Telegram Web login",
+                "Use a Chromium browser such as Chrome, Edge or Brave, or Moli.",
+            ));
+        }
+        if self.visible == Some(true) && !self.has_window() {
+            return Err(Failure::new("This browser has no window", "Remove `visible = true`."));
+        }
+        Ok(())
+    }
+
     fn installed_command() -> String {
         if !cfg!(windows) {
             return "agent-browser".into();
@@ -103,7 +141,14 @@ impl Config {
                 "Copy tgbot-mcp.example.toml to tgbot-mcp.toml and fill it in.",
             )
         })?;
-        Ok(Self { file: Some(path.into()), ..Self::parse(&text)? })
+        let config = Self { file: Some(path.into()), ..Self::parse(&text)? };
+        if let Some(program) = config.browser.program.as_ref().filter(|program| !program.is_file()) {
+            return Err(Failure::new(
+                format!("There is no browser at {}", program.display()),
+                "Correct `browser.program`, or remove it to use the installed Chrome.",
+            ));
+        }
+        Ok(config)
     }
 
     pub async fn create_data_dir(&self) -> Result<()> {
@@ -133,12 +178,7 @@ impl Config {
         if !config.data_dir.is_absolute() {
             return Err(Failure::new("data_dir is not an absolute path", "Use a full path outside the repository."));
         }
-        if config.browser.headless_shell.is_some() && config.browser.chrome.is_none() {
-            return Err(Failure::new(
-                "headless_shell is set without chrome",
-                "Set `chrome` to a Chrome of the same version, or the saved login can be lost.",
-            ));
-        }
+        config.browser.check()?;
         Ok(config)
     }
 
@@ -163,22 +203,58 @@ mod tests {
         }
     }
 
-    #[test]
-    fn browser_is_visible_unless_turned_off() {
-        let shown = "api_id = 1\napi_hash = \"x\"\ndata_dir = '/data'\nchats = { private = \"@bot\" }\n[browser]\n";
-        let shown = shown.replace("/data", if cfg!(windows) { "C:/data" } else { "/data" });
-        assert!(Config::parse(&shown).unwrap().browser.visible);
-        assert!(!Config::parse(&format!("{shown}visible = false")).unwrap().browser.visible);
+    fn browser(lines: &str) -> Result<BrowserConfig> {
+        let root = if cfg!(windows) { "C:" } else { "" };
+        let lines = lines.replace("'/", &format!("'{root}/"));
+        let head =
+            format!("api_id = 1\napi_hash = \"x\"\ndata_dir = '{root}/data'\nchats = {{ private = \"@bot\" }}\n");
+        Config::parse(&format!("{head}[browser]\n{lines}")).map(|config| config.browser)
     }
 
     #[test]
-    fn headless_shell_needs_its_matching_chrome() {
-        let folder = if cfg!(windows) { "C:/data" } else { "/data" };
+    fn any_browser_can_be_used() {
+        for (program, engine, profile) in [
+            ("chrome.exe", Engine::Chromium, "browser-chrome"),
+            ("msedge.exe", Engine::Chromium, "browser-msedge"),
+            ("Brave Browser", Engine::Chromium, "browser-brave browser"),
+            ("chromium", Engine::Chromium, "browser-chromium"),
+            ("chrome-headless-shell", Engine::HeadlessChromium, "browser-chrome-headless-shell"),
+            ("Moli.exe", Engine::Moli, "browser-moli"),
+        ] {
+            let browser = browser(&format!("program = '/apps/{program}'")).unwrap();
+            assert_eq!((browser.engine(), browser.profile_name().as_str()), (engine, profile));
+            assert_eq!(browser.is_visible(), engine == Engine::Chromium);
+        }
+        assert_eq!(browser("").unwrap().profile_name(), "browser");
+    }
+
+    #[test]
+    fn the_window_can_be_turned_off_but_not_forced() {
+        assert!(browser("").unwrap().is_visible());
+        assert!(!browser("visible = false").unwrap().is_visible());
+        assert!(!browser("visible = false\nprogram = '/apps/chrome'").unwrap().is_visible());
+        assert!(browser("visible = true\nprogram = '/apps/moli'").is_err());
+    }
+
+    #[test]
+    fn unusable_browsers_are_refused() {
+        assert!(browser("program = 'chrome'").is_err());
+        assert!(browser("program = '/apps/firefox.exe'").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_missing_browser_is_named() {
+        let file = std::env::temp_dir().join(format!("tgbot-mcp-missing-{}.toml", std::process::id()));
+        let folder = std::env::temp_dir();
         let text = format!(
-            "api_id = 1\napi_hash = \"x\"\ndata_dir = '{folder}'\nchats = {{ private = \"@bot\" }}\n[browser]\nheadless_shell = 'shell'\n"
+            "api_id = 1\napi_hash = \"x\"\ndata_dir = '{0}'\nchats = {{ private = \"@bot\" }}\n[browser]\nprogram = '{1}'\n",
+            folder.display(),
+            folder.join("no-such-chrome").display()
         );
-        assert!(Config::parse(&text).is_err());
-        assert!(Config::parse(&format!("{text}chrome = 'chrome'")).is_ok());
+        std::fs::write(&file, text).unwrap();
+        let failure = Config::load(&file).await.unwrap_err().to_string();
+        let _ = std::fs::remove_file(&file);
+        assert!(failure.contains("no-such-chrome"), "{failure}");
     }
 
     #[test]

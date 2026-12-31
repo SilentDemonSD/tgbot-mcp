@@ -54,7 +54,10 @@ impl App {
     async fn login_web(config: &Config, telegram: &Telegram) -> Result<()> {
         let (account, name) = telegram.account().await?;
         println!("Logged in as {name}.");
-        println!("Logging in Telegram Web with the same account. If it asks for your password, type it in the window.");
+        println!("Logging in Telegram Web with the same account.");
+        if config.browser.has_window() {
+            println!("If it asks for your password, type it in the window.");
+        }
         Camera::new(config).login(account, async |token| telegram.approve_web_login(token).await).await?;
         println!("Done. You don't need to log in again.");
         Ok(())

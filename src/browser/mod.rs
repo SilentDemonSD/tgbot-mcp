@@ -1,5 +1,6 @@
 mod command;
 mod login_code;
+mod moli;
 mod route;
 
 use std::path::PathBuf;
@@ -19,6 +20,7 @@ pub use route::{Route, Shot};
 const LOGIN_WAIT: Duration = Duration::from_secs(300);
 const LOGIN_CHECK: Duration = Duration::from_secs(1);
 const ACCOUNT_FILE: &str = "tgbot-mcp-account";
+const WINDOWLESS_LOGIN_WAIT: Duration = Duration::from_secs(60);
 const APPROVE_ATTEMPTS: usize = 3;
 const HOME: &str = "https://web.telegram.org/k/";
 const ON_TELEGRAM_WEB: &str = "location.origin === 'https://web.telegram.org'";
@@ -39,6 +41,7 @@ impl Picture {
 pub struct Camera {
     browser: AgentBrowser,
     profile: PathBuf,
+    login_wait: Duration,
     picture_path: PathBuf,
     setup: [Vec<String>; 2],
     page: Mutex<()>,
@@ -49,9 +52,12 @@ impl Camera {
         let words = |items: &[&str]| items.iter().map(|item| item.to_string()).collect::<Vec<_>>();
         let (width, height) = (config.browser.width.to_string(), config.browser.height.to_string());
         let scheme = if config.browser.dark { "dark" } else { "light" };
+        let login_wait = if config.browser.has_window() { LOGIN_WAIT } else { WINDOWLESS_LOGIN_WAIT };
+        let profile = config.data_dir.join(config.browser.profile_name());
         Self {
-            browser: AgentBrowser::new(&config.browser, config.data_dir.join("browser")),
-            profile: config.data_dir.join("browser"),
+            browser: AgentBrowser::new(&config.browser, profile.clone()),
+            profile,
+            login_wait,
             picture_path: config.data_dir.join("picture.png"),
             setup: [
                 words(&["set", "viewport", &width, &height, "2"]),
@@ -98,9 +104,12 @@ impl Camera {
         let _page = self.page.lock().await;
         self.browser.close().await?;
         self.forget_other_account(account).await?;
-        let result = timeout(LOGIN_WAIT, self.log_in(approve))
-            .await
-            .unwrap_or_else(|_| Err(Failure::new("The web login was not finished", "Run `tgbot-mcp login` again.")));
+        let result = timeout(self.login_wait, self.log_in(approve)).await.unwrap_or_else(|_| {
+            Err(Failure::new(
+                "The web login was not finished",
+                "Run `tgbot-mcp login` again. An account with a two-step password needs a browser with a window.",
+            ))
+        });
         self.browser.close().await?;
         result?;
         tokio::fs::write(self.profile.join(ACCOUNT_FILE), account.to_string())
@@ -109,16 +118,23 @@ impl Camera {
     }
 
     async fn forget_other_account(&self, account: i64) -> Result<()> {
-        let known = tokio::fs::read_to_string(self.profile.join(ACCOUNT_FILE)).await.unwrap_or_default();
-        if known == account.to_string() || !self.profile.exists() {
-            return Ok(());
-        }
-        tokio::fs::remove_dir_all(&self.profile).await.map_err(|error| {
+        let failed = |error: std::io::Error| {
             Failure::new(
-                format!("The old Telegram Web login could not be removed: {error}"),
-                format!("Close its window, delete {}, then retry.", self.profile.display()),
+                format!("An old Telegram Web login could not be removed: {error}"),
+                "Close its browser window, then retry.",
             )
-        })
+        };
+        let Some(folder) = self.profile.parent().filter(|folder| folder.exists()) else { return Ok(()) };
+        let mut entries = tokio::fs::read_dir(folder).await.map_err(failed)?;
+        while let Some(entry) = entries.next_entry().await.map_err(failed)? {
+            let path = entry.path();
+            let known = tokio::fs::read_to_string(path.join(ACCOUNT_FILE)).await.ok();
+            let is_other = known.as_ref().is_some_and(|known| *known != account.to_string());
+            if is_other || (known.is_none() && path == self.profile) {
+                tokio::fs::remove_dir_all(path).await.map_err(failed)?;
+            }
+        }
+        Ok(())
     }
 
     async fn log_in(&self, approve: impl AsyncFn(Vec<u8>) -> Result<()>) -> Result<()> {
@@ -155,5 +171,29 @@ impl Camera {
         if let Err(error) = self.browser.close().await {
             eprintln!("browser did not close: {error}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_logins_of_another_account_are_removed() {
+        let folder = std::env::temp_dir().join(format!("tgbot-mcp-forget-{}", std::process::id()));
+        for (name, account) in [("browser", Some("1")), ("browser-moli", Some("2")), ("browser-photos", None)] {
+            std::fs::create_dir_all(folder.join(name)).unwrap();
+            if let Some(account) = account {
+                std::fs::write(folder.join(name).join(ACCOUNT_FILE), account).unwrap();
+            }
+        }
+        let text = format!(
+            "api_id = 1\napi_hash = \"x\"\ndata_dir = '{}'\nchats = {{ private = \"@bot\" }}\n",
+            folder.display()
+        );
+        Camera::new(&Config::parse(&text).unwrap()).forget_other_account(1).await.unwrap();
+        let left = ["browser", "browser-moli", "browser-photos"].map(|name| folder.join(name).exists());
+        std::fs::remove_dir_all(folder).unwrap();
+        assert_eq!(left, [true, false, true]);
     }
 }
