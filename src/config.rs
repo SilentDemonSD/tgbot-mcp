@@ -28,6 +28,8 @@ pub struct Config {
 pub struct BrowserConfig {
     pub command: String,
     pub visible: bool,
+    pub chrome: Option<PathBuf>,
+    pub headless_shell: Option<PathBuf>,
     pub width: u32,
     pub height: u32,
     pub dark: bool,
@@ -50,7 +52,15 @@ pub enum ChatEntry {
 impl Default for BrowserConfig {
     fn default() -> Self {
         let command = if cfg!(windows) { "agent-browser.cmd" } else { "agent-browser" };
-        Self { command: command.into(), visible: true, width: 420, height: 860, dark: false }
+        Self {
+            command: command.into(),
+            visible: true,
+            chrome: None,
+            headless_shell: None,
+            width: 420,
+            height: 860,
+            dark: false,
+        }
     }
 }
 
@@ -87,6 +97,12 @@ impl Config {
         if !config.data_dir.is_absolute() {
             return Err(Failure::new("data_dir is not an absolute path", "Use a full path outside the repository."));
         }
+        if config.browser.headless_shell.is_some() && config.browser.chrome.is_none() {
+            return Err(Failure::new(
+                "headless_shell is set without chrome",
+                "Set `chrome` to a Chrome of the same version, or the saved login can be lost.",
+            ));
+        }
         Ok(config)
     }
 
@@ -117,6 +133,16 @@ mod tests {
         let shown = shown.replace("/data", if cfg!(windows) { "C:/data" } else { "/data" });
         assert!(Config::parse(&shown).unwrap().browser.visible);
         assert!(!Config::parse(&format!("{shown}visible = false")).unwrap().browser.visible);
+    }
+
+    #[test]
+    fn headless_shell_needs_its_matching_chrome() {
+        let folder = if cfg!(windows) { "C:/data" } else { "/data" };
+        let text = format!(
+            "api_id = 1\napi_hash = \"x\"\ndata_dir = '{folder}'\nchats = {{ private = \"@bot\" }}\n[browser]\nheadless_shell = 'shell'\n"
+        );
+        assert!(Config::parse(&text).is_err());
+        assert!(Config::parse(&format!("{text}chrome = 'chrome'")).is_ok());
     }
 
     #[test]

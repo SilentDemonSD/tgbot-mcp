@@ -8,6 +8,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::time::timeout;
 
+use crate::config::BrowserConfig;
 use crate::error::{Failure, Result};
 
 const SESSION: &str = "tgbot-mcp";
@@ -42,12 +43,20 @@ impl Step {
 pub struct AgentBrowser {
     command: String,
     visible: bool,
+    chrome: Option<PathBuf>,
+    headless_shell: Option<PathBuf>,
     profile: PathBuf,
 }
 
 impl AgentBrowser {
-    pub fn new(command: &str, visible: bool, profile: PathBuf) -> Self {
-        Self { command: command.into(), visible, profile }
+    pub fn new(config: &BrowserConfig, profile: PathBuf) -> Self {
+        Self {
+            command: config.command.clone(),
+            visible: config.visible,
+            chrome: config.chrome.clone(),
+            headless_shell: config.headless_shell.clone(),
+            profile,
+        }
     }
 
     fn command(&self, visible: bool) -> Command {
@@ -62,6 +71,10 @@ impl AgentBrowser {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        let hidden = self.headless_shell.as_ref().filter(|_| !visible);
+        if let Some(program) = hidden.or(self.chrome.as_ref()) {
+            command.arg("--executable-path").arg(program);
+        }
         command
     }
 

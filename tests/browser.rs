@@ -75,11 +75,27 @@ async fn a_stuck_window_is_relaunched_only_once() {
 }
 
 #[tokio::test]
+async fn each_mode_starts_its_own_program() {
+    for (visible, program) in [(true, "my-chrome"), (false, "my-shell")] {
+        let workspace = Workspace::new(&format!("program-{visible}"));
+        let command = workspace.minimized_browser(false);
+        let camera = Camera::new(&workspace.config(&format!(
+            "command = '{}'\nvisible = {visible}\nchrome = 'my-chrome'\nheadless_shell = 'my-shell'",
+            command.display()
+        )));
+        camera.capture(&ROUTE, Shot::Chat).await.unwrap_err();
+        let calls = std::fs::read_to_string(workspace.folder.join("calls")).unwrap();
+        assert!(calls.lines().all(|call| call.contains(&format!("--executable-path {program}"))), "{calls}");
+    }
+}
+
+#[tokio::test]
 #[ignore = "opens Telegram Web in a real browser"]
 async fn a_logged_out_browser_is_reported_in_both_modes() {
     let workspace = Workspace::new("browser");
+    let programs = std::env::var("TGBOT_MCP_TEST_BROWSER").unwrap_or_default();
     for visible in [true, false] {
-        let config = workspace.config(&format!("visible = {visible}"));
+        let config = workspace.config(&format!("visible = {visible}\n{programs}"));
         let camera = Camera::new(&config);
         let failure = camera.capture(&ROUTE, Shot::Message).await.unwrap_err();
         let agent = Command::new(&config.browser.command)

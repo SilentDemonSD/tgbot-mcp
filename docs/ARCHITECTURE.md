@@ -103,11 +103,15 @@ Memory used by all browser processes on the Telegram Web login page, measured on
 |---|---|---|
 | Chrome, normal settings | About 370 MB | No |
 | Chrome, lean settings | About 212 MB | **Yes** |
-| `chrome-headless-shell` | About 145 MB | No. It draws code text in another font, and it can't show a window. Going back to an older Chrome also lost saved data |
+| `chrome-headless-shell` | About 145 MB | Optional, for the hidden mode. It can't show a window |
 | Firefox through `agent-browser` | Not measured | No. It can't keep a saved login |
 | Lightpanda | Not measured | No. It can't draw a real page |
 
 The lean settings turn off graphics acceleration, extensions and background services. On a test page, 0.004% of the pixels changed visibly and the capture time stayed the same.
+
+`chrome-headless-shell` 159 was compared with Chrome on the live Telegram Web page. Text, code, emoji and other scripts looked the same, with lines up to about 2 pixels higher or lower.
+
+It shares the browser profile with the visible Chrome that `login-web` opens, so both must have the same version. With version 159 for both, saved data survived every switch. Going from version 151 back to Chrome 148 lost some of it. That is why `headless_shell` is refused without `chrome`.
 
 ## Sessions and security
 

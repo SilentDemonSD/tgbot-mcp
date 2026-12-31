@@ -35,6 +35,19 @@ You can cover the window, move it or close it. If you close or minimize it, the 
 
 On Windows, each picture is about 40 ms faster if `command` points straight at the program instead of `agent-browser.cmd`. With npm it is usually `C:/Users/you/AppData/Roaming/npm/node_modules/agent-browser/bin/agent-browser-win32-x64.exe`.
 
+#### Least memory
+
+A hidden browser can use about 145 MB instead of about 210 MB with Google's `chrome-headless-shell`. Download `chrome` and `chrome-headless-shell` **of the same version** from [Chrome for Testing](https://googlechromelabs.github.io/chrome-for-testing/), unpack both, and set:
+
+```toml
+[browser]
+visible = false
+chrome = "D:/browsers/chrome-win64/chrome.exe"
+headless_shell = "D:/browsers/chrome-headless-shell-win64/chrome-headless-shell.exe"
+```
+
+`login-web` then uses that `chrome`. Update both together. If you change these settings after logging in, you may need to run `login-web` again. These copies do not update themselves, so replace them now and then for security fixes.
+
 ## 2. Log in
 
 ```
