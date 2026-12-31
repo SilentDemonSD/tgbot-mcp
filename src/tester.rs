@@ -80,7 +80,7 @@ impl Tester {
         if let (Some(id), true) = (message_id, messages.is_empty()) {
             return Err(Failure::new(format!("Message {id} is not in this chat"), "Call tg_look without message_id."));
         }
-        let target = messages.last().map(|message| message.id);
+        let target = messages.last().map(|message| (message.id, message.id));
         let screen = Screen {
             chat: chat.alias,
             topic,
@@ -106,7 +106,10 @@ impl Tester {
         };
         let watcher = self.telegram.watch(place);
         let sent = self.telegram.send(place, &Outgoing { file, ..outgoing }).await?;
-        let seen = watcher.after(sent).settle(self.reply_timeout, self.quiet).await;
+        let (seen, ()) = tokio::join!(
+            watcher.after(sent).settle(self.reply_timeout, self.quiet),
+            self.prepare_picture(place, sent, mode)
+        );
         self.after_action(chat, place, None, seen, sent, mode).await
     }
 
@@ -123,10 +126,22 @@ impl Tester {
         let _turn = self.turn(place).await;
         let (outcome, watcher) = self.telegram.press(place, message_id, &choice).await?;
         let seen = match Self::wait_after(&outcome, self.reply_timeout) {
-            Some(limit) => watcher.settle(limit, self.quiet).await,
+            Some(limit) => {
+                tokio::join!(watcher.settle(limit, self.quiet), self.prepare_picture(place, message_id, mode)).0
+            }
             None => Observation { changes: Vec::new(), timed_out: false },
         };
         self.after_action(chat, place, Some(outcome), seen, message_id, mode).await
+    }
+
+    async fn prepare_picture(&self, place: Place, message_id: i32, mode: PictureMode) {
+        if mode != PictureMode::None {
+            self.camera.prepare(&Self::route(place, message_id, message_id)).await;
+        }
+    }
+
+    fn route(place: Place, first_id: i32, message_id: i32) -> Route {
+        Route { chat_id: place.chat_id, topic: place.topic, first_id, message_id }
     }
 
     async fn turn(&self, place: Place) -> OwnedMutexGuard<()> {
@@ -169,7 +184,9 @@ impl Tester {
                 "Do not repeat the action. Call tg_look to see the chat.",
             )
         })?;
-        let target = messages.last().map(|message| message.id);
+        let shown = messages.iter().map(|message| message.id);
+        let first = if press.is_none() { Some(acted_on) } else { shown.clone().min() };
+        let target = first.zip(shown.max());
         let screen = Screen {
             chat: chat.alias,
             topic: chat.topic,
@@ -182,7 +199,13 @@ impl Tester {
         Ok(self.with_picture(screen, place, target, mode).await)
     }
 
-    async fn with_picture(&self, mut screen: Screen, place: Place, target: Option<i32>, mode: PictureMode) -> View {
+    async fn with_picture(
+        &self,
+        mut screen: Screen,
+        place: Place,
+        target: Option<(i32, i32)>,
+        mode: PictureMode,
+    ) -> View {
         let shot = match mode {
             PictureMode::Message => Shot::Message,
             PictureMode::Chat => Shot::Chat,
@@ -190,12 +213,11 @@ impl Tester {
                 return View { screen, picture: None };
             }
         };
-        let Some(message_id) = target else {
+        let Some((first_id, message_id)) = target else {
             screen.picture_error = Some("There is no message to show.".into());
             return View { screen, picture: None };
         };
-        let route = Route { chat_id: place.chat_id, topic: place.topic, message_id };
-        match self.camera.capture(&route, shot).await {
+        match self.camera.capture(&Self::route(place, first_id, message_id), shot).await {
             Ok(picture) => View { screen, picture: Some(picture) },
             Err(failure) => {
                 screen.picture_error = Some(failure.to_string());

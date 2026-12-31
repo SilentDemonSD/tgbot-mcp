@@ -16,6 +16,7 @@ use vaegram::{Client, ClientBuilder};
 use crate::chats::AllowedChat;
 use crate::config::{ChatId, Config};
 use crate::error::{Failure, Result};
+use crate::pacer::{Action, LONGEST_SILENT_WAIT, Pacer};
 use crate::screen::{Change, ChangeKind, MessageView, PressOutcome};
 
 pub use mapping::MessageMapper;
@@ -51,11 +52,16 @@ pub struct Telegram {
     client: Client,
     updates: Arc<Updates>,
     chat_ids: Mutex<HashMap<ChatId, i64>>,
+    pacer: Pacer,
 }
 
 impl Telegram {
     fn builder(config: &Config) -> ClientBuilder {
-        Client::builder("account", config.api_id, config.api_hash.clone()).workdir(&config.data_dir).catch_up(false)
+        Client::builder("account", config.api_id, config.api_hash.clone())
+            .workdir(&config.data_dir)
+            .catch_up(false)
+            .flood_sleep_threshold(LONGEST_SILENT_WAIT)
+            .max_flood_sleeps(1)
     }
 
     pub async fn login(config: &Config) -> Result<Self> {
@@ -121,7 +127,7 @@ impl Telegram {
             deletions.delete(deleted.chat.map(|chat| chat.id), &deleted.message_ids);
             async { Ok(()) }
         });
-        Self { client, updates, chat_ids: Mutex::default() }
+        Self { client, updates, chat_ids: Mutex::default(), pacer: Pacer::default() }
     }
 
     fn follow(&self, chat_id: i64) {
@@ -256,7 +262,14 @@ impl Telegram {
         if let Some(id) = outgoing.reply_to {
             self.message(place, id).await?;
         }
-        let sent = self.deliver(place, outgoing).await.map_err(Failure::of_action)?;
+        self.pacer.turn(Action::Message { chat_id: place.chat_id }).await?;
+        let sent = match self.deliver(place, outgoing).await {
+            Ok(sent) => sent,
+            Err(error) => {
+                self.pacer.learn(&error).await;
+                return Err(Failure::of_action(error));
+            }
+        };
         self.updates.remember(place, sent.id);
         Ok(sent.id)
     }
@@ -315,6 +328,7 @@ impl Telegram {
             ));
         }
         let asks_bot = matches!(message.reply_markup(), Some(ReplyMarkup::Inline(_)));
+        self.pacer.turn(if asks_bot { Action::Press } else { Action::Message { chat_id: place.chat_id } }).await?;
         let watcher = self.watch(place);
         let outcome = match message.click(button).await {
             Ok(ClickResult::Answer(answer)) => {
@@ -339,7 +353,10 @@ impl Telegram {
             Err(vaegram::Error::InvalidArgument(reason)) => {
                 return Err(Failure::new(reason, "This button needs a person or the official app."));
             }
-            Err(error) => return Err(Failure::of_action(error)),
+            Err(error) => {
+                self.pacer.learn(&error).await;
+                return Err(Failure::of_action(error));
+            }
         };
         Ok((outcome, watcher))
     }

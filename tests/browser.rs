@@ -7,7 +7,7 @@ use tgbot_mcp::config::{Config, Engine};
 use tokio::sync::Mutex;
 
 static SHARED_BROWSER: Mutex<()> = Mutex::const_new(());
-const ROUTE: Route = Route { chat_id: 42, topic: None, message_id: 1 };
+const ROUTE: Route = Route { chat_id: 42, topic: None, first_id: 1, message_id: 1 };
 
 struct Workspace {
     folder: PathBuf,
@@ -148,6 +148,31 @@ async fn moli_replaces_a_leftover_process_and_stops_cleanly() {
     camera.close().await;
     assert!(failure.next_step.contains("tgbot-mcp login"), "{failure}");
     assert!(replaced && !process_file.exists());
+}
+
+#[tokio::test]
+#[ignore = "opens Telegram Web"]
+async fn the_picture_runs_from_the_command_to_the_reply() {
+    let _turn = SHARED_BROWSER.lock().await;
+    let workspace = Workspace::new("crop");
+    let config = workspace.config("");
+    let camera = Camera::new(&config);
+    camera.capture(&ROUTE, Shot::Message).await.unwrap_err();
+    let page = r#"(() => {
+        const bubble = (mid, top, height) => `<div class="bubble" data-mid="${mid}" data-peer-id="42" style="position:absolute;left:8px;width:404px;top:${top}px;height:${height}px">${mid}</div>`;
+        document.body.innerHTML = `<div class="chat"><div class="bubbles-viewport" style="position:fixed;top:56px;height:744px;width:404px"></div><div class="scrollable-y" style="position:fixed;inset:0;overflow:auto">${bubble(5, 100, 40)}${bubble(6, 150, 30)}${bubble(7, 200, 90)}${bubble(8, 1000, 900)}<div class="bubbles-corner-button" style="position:fixed;left:380px;top:240px;width:40px;height:40px"></div></div></div>`;
+        const shot = { peer: '42', first: '6', last: '7', tallest: 3800, mayGrow: true };
+        tgbot.frame(shot);
+        const { top, height } = document.getElementById('tgbot-frame').getBoundingClientRect();
+        const covered = document.querySelector('.bubbles-corner-button').style.visibility;
+        let tall = '';
+        try { tgbot.frame({ ...shot, first: '8', last: '8' }) } catch (error) { tall = error.message }
+        return [Math.round(top), Math.round(height), covered, tall].join();
+    })()"#;
+    let seen = in_browser(&config, &["eval", page]);
+    camera.close().await;
+    let tall = [172, 173].map(|more| format!("147,146,hidden,needs height {};", config.browser.height + more));
+    assert!(tall.iter().any(|expected| seen.contains(expected)), "{seen}");
 }
 
 fn programs() -> Vec<String> {

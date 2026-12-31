@@ -32,6 +32,7 @@ tester            look, send, press
 | `error` | One error type; each error tells the agent what to do next | Everything else |
 | `chats` | The allowlist: turning an alias into a chat ID and topic | MCP, browser |
 | `screen` | Serializable types: `Screen`, `MessageView`, `ButtonView`, `Change` | MCP, browser, network |
+| `pacer` | Spacing out actions and pausing after a flood wait | MCP, browser |
 | `telegram` | The `vaegram` client, the update watcher, mapping messages to `screen` types | MCP, browser |
 | `browser` | The `agent-browser` process, Telegram Web links, message selectors | MCP, `vaegram` |
 | `tester` | Combining the parts into look, send and press | MCP |
@@ -74,10 +75,27 @@ tester            look, send, press
 | Chats change by link, without a reload | Avoids that load |
 | Open, wait and capture run as one `agent-browser batch` | Each separate command cost about 0.7 s |
 | Telegram work never goes through the browser | MTProto is faster and exact |
-| Waiting is for a specific message, never a fixed delay | Faster and more reliable |
-| Only the message is captured, at phone width | Smaller images and fewer tokens |
+| The chat opens in the browser while the bot is still answering | The page is ready when the reply is. On the development PC a picture added about 0.1 s to a `/help` test |
+| The picture waits until the page is still for 500 ms, counted from when it last changed | No half-loaded picture, and usually no extra wait |
+| Only the command and its reply are captured, at phone width | Smaller images and fewer tokens |
+| A message taller than the page makes the page taller for one picture | The message is never cut off, up to 3,800 px |
 
 One lock guards the browser because it has one page. Actions in the same chat and topic take turns, picture included. Other Telegram calls do not wait.
+
+## Rate limits
+
+`pacer` and `vaegram` keep the account at a person's pace. A wait of up to 5 seconds happens silently. A longer one is refused at once with the seconds to wait, so an agent never hangs.
+
+| Limit | Set by |
+|---|---|
+| 3 sends or presses in 3 seconds | `pacer` |
+| 600 sends and presses an hour | `pacer` |
+| 20 messages a minute in one group | `pacer` and `vaegram` |
+| 1 message a second in one chat | `vaegram` |
+| After a flood wait, no sends or presses until it is over | `pacer` |
+| After `PEER_FLOOD`, Telegram's spam limit, none for an hour | `pacer` |
+
+`tg_look` stays available during these pauses. The counts start again when the login is freed after 2 idle minutes or the server restarts.
 
 ## Browser window
 

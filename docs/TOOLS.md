@@ -14,7 +14,7 @@ Shows a chat or one message. Changes nothing.
 | `topic` | no | Topic ID |
 | `message_id` | no | Show this message only |
 | `limit` | no | Number of recent messages, 1 to 50, default 5 |
-| `picture` | no | `message` (default), `chat` or `none` |
+| `picture` | no | `message` (default): the newest message, or the one in `message_id`. `chat`: the whole chat. `none` |
 
 ## `tg_send`
 
@@ -27,7 +27,7 @@ Sends text, a command or a file, then waits for the bot.
 | `text` | one of these | Text, command or file caption. Sent literally |
 | `file` | one of these | Path inside one of the `upload_dirs` |
 | `reply_to` | no | Message ID to reply to |
-| `picture` | no | As above |
+| `picture` | no | `message` (default): cropped from the sent command down to the last reply. `chat` or `none` |
 
 ## `tg_press`
 
@@ -80,4 +80,4 @@ Every error says what to do next.
 | Topic not allowed | Lists the allowed topics |
 | No such button | Lists the buttons on that message |
 | Not logged in | Names the command to run |
-| Flood wait | Gives the seconds to wait |
+| Flood wait, or too many actions | Nothing is sent. Gives the seconds to wait |
