@@ -6,9 +6,9 @@
 
 [![Status](https://img.shields.io/badge/Status-Early_preview-1E9BFF?style=for-the-badge&labelColor=0D1117)](#status) [![Rust](https://img.shields.io/badge/Built_with-Rust-F4511E?style=for-the-badge&logo=rust&logoColor=white&labelColor=0D1117)](https://www.rust-lang.org) [![MCP](https://img.shields.io/badge/Works_with-MCP_clients-1E9BFF?style=for-the-badge&labelColor=0D1117)](https://modelcontextprotocol.io)
 
-Made for MCP agents such as
+Works with every agent that can run a local MCP server
 
-[![Claude Code](https://img.shields.io/badge/Claude_Code-0D1117?style=flat-square&logo=claude)](https://claude.com/claude-code) [![Codex](https://img.shields.io/badge/Codex-0D1117?style=flat-square)](https://github.com/openai/codex) [![Cursor](https://img.shields.io/badge/Cursor-0D1117?style=flat-square&logo=cursor&logoColor=white)](https://cursor.com)
+[![Claude Code](https://img.shields.io/badge/Claude_Code-0D1117?style=flat-square&logo=claude)](https://claude.com/claude-code) [![Codex](https://img.shields.io/badge/Codex-0D1117?style=flat-square)](https://github.com/openai/codex) [![Cursor](https://img.shields.io/badge/Cursor-0D1117?style=flat-square&logo=cursor&logoColor=white)](https://cursor.com) [![GitHub Copilot](https://img.shields.io/badge/GitHub_Copilot-0D1117?style=flat-square&logo=githubcopilot&logoColor=white)](https://github.com/features/copilot) [![Gemini CLI](https://img.shields.io/badge/Gemini_CLI-0D1117?style=flat-square&logo=googlegemini&logoColor=white)](https://github.com/google-gemini/gemini-cli) [![OpenCode](https://img.shields.io/badge/OpenCode-0D1117?style=flat-square)](https://opencode.ai) [![Zed](https://img.shields.io/badge/Zed-0D1117?style=flat-square&logo=zedindustries&logoColor=white)](https://zed.dev) [![JetBrains](https://img.shields.io/badge/JetBrains-0D1117?style=flat-square&logo=jetbrains&logoColor=white)](https://www.jetbrains.com/junie/) [![Cline](https://img.shields.io/badge/Cline-0D1117?style=flat-square&logo=cline&logoColor=white)](https://cline.bot) [![Kiro](https://img.shields.io/badge/Kiro-0D1117?style=flat-square)](https://kiro.dev) [![All agents](https://img.shields.io/badge/All_agents-1E9BFF?style=flat-square)](docs/AGENTS.md)
 
 [Why](#why) · [Tools](#tools) · [Quick start](#quick-start) · [Safety](#safety) · [Status](#status) · [Docs](#documentation)
 
@@ -73,8 +73,10 @@ Telegram Web runs in a browser window you can watch. To hide it, set `visible = 
 **4. Connect your agent.** For Claude Code:
 
 ```bash
-claude mcp add tgbot -- tgbot-mcp serve
+claude mcp add -s user tgbot -- tgbot-mcp serve
 ```
+
+Codex, Cursor, VS Code, Gemini CLI and more than 20 others are in [Connect your agent](docs/AGENTS.md).
 
 Then ask: *"Send /start to my bot, open every menu, and fix anything that looks wrong."*
 
@@ -107,15 +109,12 @@ Early preview. What has and hasn't been checked:
 | MCP over stdio, chat allowlist, topic filtering, button and rich message mapping | Covered by automated tests |
 | Refusing other chats, other topics, foreign replies and private files | Covered by automated tests |
 | Telegram Web in a visible or hidden browser, reading its login code, blocking other sites | Tested on Windows against the real site |
-| Approving the web login with a real account | **Not tested yet** |
-| Screenshots and button presses in real, logged-in chats | **Not tested yet** |
+| Approving the web login with a real account | Tested on Windows |
+| Screenshots, sending commands and link buttons in a real bot chat | Tested on Windows |
+| Menu buttons, file uploads, topics and two-step password | **Not tested with a real account yet** |
 | Mini Apps, channel comments, several accounts | Not built yet |
 
 Telegram Web can differ slightly from the phone apps.
-
-## Built for RMLX
-
-`tgbot-mcp` is made first for [RMLX](https://github.com/SilentDemonSD/RMLX), a mirror and leech bot in Rust, so agents working on it can check its menus, settings and progress messages as users see them. It works with any Telegram bot, in any language.
 
 ## Development
 
@@ -125,11 +124,12 @@ cargo test -- --include-ignored
 cargo clippy --all-targets -- -D warnings
 ```
 
-The second command also opens Telegram Web in a visible and then a hidden browser. No account is needed.
+The second command also opens Telegram Web in a visible and then a hidden browser, so keep `tgbot-mcp` idle while it runs. No account is needed.
 
 ## Documentation
 
 - [Setup](docs/SETUP.md)
+- [Connect your agent](docs/AGENTS.md)
 - [Tools](docs/TOOLS.md)
 - [Architecture](docs/ARCHITECTURE.md)
 

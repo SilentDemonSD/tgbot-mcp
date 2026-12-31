@@ -1,3 +1,4 @@
+const STILL_MS: u32 = 500;
 const OPEN_CHAT: &str = "#column-center";
 const CHANNEL_PREFIX: i64 = 1_000_000_000_000;
 const CHANNEL_MESSAGE_OFFSET: i64 = 0x1_0000_0000;
@@ -46,7 +47,7 @@ impl Route {
 
     pub fn ready(&self) -> String {
         format!(
-            "(() => {{ const bubble = document.querySelector('{}'); return !!bubble && document.fonts.status === 'loaded' && [...bubble.querySelectorAll('img')].every(image => image.complete); }})()",
+            "(() => {{ const bubble = document.querySelector('{}'), now = performance.now(); if (!bubble) return false; const {{ left, right, top, height }} = bubble.getBoundingClientRect(); const look = [left, top, height, bubble.innerText].join(); if (window.shownBubble !== bubble || window.shownLook !== look) Object.assign(window, {{ shownBubble: bubble, shownLook: look, shownSince: now }}); return now - window.shownSince >= {STILL_MS} && left >= 0 && right <= innerWidth + 1 && document.fonts.status === 'loaded' && [...bubble.querySelectorAll('img')].every(image => image.complete); }})()",
             self.bubble()
         )
     }

@@ -25,7 +25,7 @@ const APPROVE_ATTEMPTS: usize = 3;
 const HOME: &str = "https://web.telegram.org/k/";
 const ON_TELEGRAM_WEB: &str = "location.origin === 'https://web.telegram.org'";
 const LOGGED_IN: &str = "!!document.querySelector('#page-chats') && document.body.innerText.trim().length > 0 && !document.body.classList.contains('has-auth-pages')";
-const ON_LOGIN_PAGE: &str = "document.body.classList.contains('has-auth-pages')";
+const ON_LOGIN_PAGE: &str = "document.body.classList.contains('has-auth-pages') && document.body.innerText.trim().length > 0 && !localStorage.getItem('user_auth')";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Picture {

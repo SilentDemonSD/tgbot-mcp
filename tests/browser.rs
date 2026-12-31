@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use tgbot_mcp::browser::{Camera, Route, Shot};
 use tgbot_mcp::config::{Config, Engine};
+use tokio::sync::Mutex;
 
+static SHARED_BROWSER: Mutex<()> = Mutex::const_new(());
 const ROUTE: Route = Route { chat_id: 42, topic: None, message_id: 1 };
 
 struct Workspace {
@@ -97,6 +99,7 @@ async fn the_chosen_program_is_started_in_both_modes() {
 #[tokio::test]
 #[ignore = "opens Telegram Web in every browser of TGBOT_MCP_TEST_PROGRAMS"]
 async fn every_browser_reports_a_missing_login() {
+    let _turn = SHARED_BROWSER.lock().await;
     for (number, program) in programs().iter().enumerate() {
         for hidden in ["", "visible = false\n"] {
             let workspace = Workspace::new(&format!("logged-out-{number}-{}", hidden.len()));
@@ -114,6 +117,7 @@ async fn every_browser_reports_a_missing_login() {
 #[tokio::test]
 #[ignore = "opens Telegram Web in every browser of TGBOT_MCP_TEST_PROGRAMS"]
 async fn every_browser_shows_a_login_code_and_blocks_other_sites() {
+    let _turn = SHARED_BROWSER.lock().await;
     for (number, program) in programs().iter().enumerate() {
         check_login(&format!("login-{number}"), program).await;
     }
@@ -122,9 +126,12 @@ async fn every_browser_shows_a_login_code_and_blocks_other_sites() {
 #[tokio::test]
 #[ignore = "needs Moli in TGBOT_MCP_TEST_PROGRAMS"]
 async fn moli_replaces_a_leftover_process_and_stops_cleanly() {
+    let _turn = SHARED_BROWSER.lock().await;
     let workspace = Workspace::new("moli-leftover");
     let mut configs = programs().into_iter().map(|program| workspace.config(&program));
-    let config = configs.find(|config| config.browser.engine() == Engine::Moli).unwrap();
+    let Some(config) = configs.find(|config| config.browser.engine() == Engine::Moli) else {
+        return eprintln!("skipped: Moli is not in TGBOT_MCP_TEST_PROGRAMS");
+    };
     let process_file = workspace.folder.join("browser-moli.pid");
     let mut leftover = Command::new(config.browser.program.as_ref().unwrap())
         .args(["serve", "--port", "0", "--profile-dir"])

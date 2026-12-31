@@ -81,8 +81,10 @@ This opens every configured chat, saves its structure and picture in `data_dir/p
 ## 4. Connect an agent
 
 ```
-claude mcp add tgbot -- tgbot-mcp serve
+claude mcp add -s user tgbot -- tgbot-mcp serve
 ```
+
+For every other agent, see [Connect your agent](AGENTS.md).
 
 ## Protect the login
 

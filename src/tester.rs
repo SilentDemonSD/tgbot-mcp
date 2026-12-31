@@ -46,7 +46,7 @@ impl Tester {
         Ok(Self::assemble(config, Telegram::connect(config).await?))
     }
 
-    fn assemble(config: &Config, telegram: Telegram) -> Self {
+    pub(crate) fn assemble(config: &Config, telegram: Telegram) -> Self {
         Self {
             chats: ChatRegistry::new(config.chats.clone()),
             telegram,

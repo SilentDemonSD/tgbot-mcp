@@ -94,7 +94,7 @@ The page size and colours are sent with every capture. That costs about 13 ms, r
 
 On Windows, opening the window sometimes takes keyboard focus. Captures in an open window do not. `agent-browser tab` can restore a minimized window but took focus when tested, so it is not used.
 
-The browser closes when unused, after an hour if visible and after 10 minutes if hidden. The next capture starts it again.
+The browser closes 2 minutes after the last call. The next capture starts it again.
 
 ## Browser memory
 
@@ -163,7 +163,7 @@ Message text comes from other people. The server labels it as untrusted so agent
 ## Known limits
 
 - Telegram Web is not the phone app. Small visual differences are possible.
-- One server process per account, because a session file allows one client.
+- One server at a time per account, because a session file allows one client. It lets go of the login and the browser 2 minutes after its last call, so another agent can take over.
 - Reply keyboards sit below the chat, so they appear only in a whole-chat picture.
 - Telegram Web can change its page and break the selectors. They are all in `src/browser`.
 

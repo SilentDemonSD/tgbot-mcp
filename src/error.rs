@@ -38,6 +38,12 @@ impl std::error::Error for Failure {}
 
 impl From<vaegram::Error> for Failure {
     fn from(error: vaegram::Error) -> Self {
+        if matches!(&error, vaegram::Error::Io(cause) if cause.kind() == std::io::ErrorKind::ResourceBusy) {
+            return Self::new(
+                "Another agent is using the Telegram account",
+                "It is freed 2 minutes after that agent's last call. Wait, then retry.",
+            );
+        }
         let next_step = if let Some(wait) = error.flood_wait() {
             format!("Telegram is rate limiting this account. Wait {} seconds, then retry.", wait.as_secs())
         } else if error.is_unauthorized() {
@@ -48,5 +54,16 @@ impl From<vaegram::Error> for Failure {
             "Check the chat permissions and the arguments, then retry.".into()
         };
         Self::new(format!("Telegram error: {error}"), next_step)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_agent_is_told_to_wait() {
+        let busy = std::io::Error::from(std::io::ErrorKind::ResourceBusy);
+        assert!(Failure::from(vaegram::Error::Io(busy)).problem.contains("Another agent"));
     }
 }
